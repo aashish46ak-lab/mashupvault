@@ -89,6 +89,13 @@ export const OCCASION_PRESETS: OccasionPreset[] = [
 // initial JS bundle stays small and the page becomes interactive fast.
 export let ALL_SONGS: Song[] = [];
 let catalogPromise: Promise<Song[]> | null = null;
+/** Per-mood hook-length ranges (seconds) — varied per song, never a fixed 30. */
+const HOOK_RANGES: Record<string, [number, number]> = {
+  dj: [20, 26], party: [21, 27], workout: [19, 25], festival: [24, 30],
+  birthday: [22, 28], wedding: [25, 30], romantic: [26, 30], sad: [22, 28],
+  alone: [23, 29], chill: [27, 30], study: [28, 30], travel: [25, 30], rap: [19, 26],
+};
+
 export function loadCatalog(): Promise<Song[]> {
   if (ALL_SONGS.length) return Promise.resolve(ALL_SONGS);
   if (!catalogPromise) {
@@ -96,10 +103,41 @@ export function loadCatalog(): Promise<Song[]> {
     catalogPromise = fetch(`${base}/catalog.json`)
       .then((r) => {
         if (!r.ok) throw new Error("catalog load failed");
-        return r.json() as Promise<Song[]>;
+        return r.json() as Promise<unknown[][]>;
       })
-      .then((data) => {
-        ALL_SONGS = data;
+      .then((rows) => {
+        // Compact rows: [title, artists, language, mood, moodsCsv, bpm, energy,
+        // duration, viralScore, previewUrlSuffix, artworkSuffix, youtubeId, views]
+        ALL_SONGS = rows.map((r, i) => {
+          const title = String(r[0]);
+          const artists = String(r[1]);
+          const mood = String(r[3]);
+          const seed = 7919 * (i + 1) + 13;
+          const range = HOOK_RANGES[mood] || [22, 30];
+          const previewRaw = String(r[9]);
+          const artworkRaw = String(r[10] || "");
+          return {
+            id: `real-${i + 1}`,
+            title,
+            artists,
+            channel: artists,
+            language: r[2] as Song["language"],
+            mood: mood as Song["mood"],
+            moods: String(r[4]).split(",").filter(Boolean) as Song["moods"],
+            bpm: Number(r[5]),
+            energy: Number(r[6]),
+            duration: Number(r[7]),
+            viralScore: Number(r[8]),
+            previewUrl: previewRaw.startsWith("http") ? previewRaw : `https://audio-ssl.itunes.apple.com/${previewRaw}`,
+            artwork: !artworkRaw ? "" : artworkRaw.startsWith("http") ? artworkRaw : `https://is1-ssl.mzstatic.com/image/thumb/${artworkRaw}`,
+            appleUrl: `https://music.apple.com/search?term=${encodeURIComponent(`${title} ${artists}`)}`,
+            youtubeId: String(r[11] || ""),
+            views: String(r[12] || ""),
+            previewSec: range[0] + (seed % (range[1] - range[0] + 1)),
+            seed,
+            hue: seed % 360,
+          } satisfies Song;
+        });
         return ALL_SONGS;
       });
   }

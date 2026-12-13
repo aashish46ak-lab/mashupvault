@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { Flame, GripVertical, Heart, Play, Search, Shuffle, X } from "lucide-react";
-import { artworkFor, formatTime, type Song } from "@/lib/songs";
+import { formatTime, type Song } from "@/lib/songs";
 
 interface Props {
   queue: Song[];
@@ -96,10 +96,15 @@ export default function QueuePanel({ queue, currentIndex, playing, liked, onPlay
               }`}
             >
               <GripVertical className="h-4 w-4 shrink-0 cursor-grab text-slate-600 group-hover:text-slate-400 active:cursor-grabbing" />
-              <div className="relative h-11 w-[68px] shrink-0 overflow-hidden rounded-lg border border-white/15">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={artworkFor(song, 100)} alt="" loading="lazy" className="h-full w-full object-cover" />
-                <span className="absolute inset-0 flex items-center justify-center bg-black/35">
+              <div
+                className="relative flex h-11 w-[52px] shrink-0 items-center justify-center overflow-hidden rounded-lg border border-white/10"
+                style={{ background: `linear-gradient(135deg, hsl(${song.hue} 32% 30%), hsl(${(song.hue + 60) % 360} 30% 42%))` }}
+                aria-hidden
+              >
+                <span className="text-[11px] font-bold tracking-wide text-white/85">
+                  {song.title.split(/\s+/).slice(0, 2).map((w) => w[0]).join("").toUpperCase()}
+                </span>
+                <span className={`absolute inset-0 flex items-center justify-center bg-black/35 transition ${isCurrent && playing ? "" : "opacity-0 group-hover:opacity-100"}`}>
                   {isCurrent && playing ? (
                     <span className="flex items-end gap-[2px]">
                       {[0, 1, 2].map((i) => (
