@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "MashupVault — Viral Mashup Radio DJ",
+  title: "MashupVault — DJ Hook Radio (Real Songs, No Ads)",
   description:
-    "Multilingual viral music & mashup radio. Pick Hindi, Nepali, English + more, set the mood (wedding, party, late night…), and let the AI DJ crossfade 1,000+ YouTube / TikTok / Instagram viral mashups.",
+    "Multilingual viral DJ radio: 190 real songs (Hindi, Nepali, English, Punjabi + more) played as 30-second main-hook previews with automatic DJ crossfades — no video player, no ads. Wedding, party and late-night occasion mixes.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

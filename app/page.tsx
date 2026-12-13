@@ -4,20 +4,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   AudioLines, BookOpen, Cake, Car, Check, ChevronLeft, ChevronRight, CloudRain,
-  Compass, Dumbbell, Flame, GraduationCap, Headphones, Heart, HeartHandshake, Lock,
-  Moon, Music2, Pause, Play, Radio, Repeat, Shuffle, SkipBack, SkipForward, Sparkles,
+  Compass, Disc3, Dumbbell, Flame, GraduationCap, Headphones, Heart, HeartHandshake, Lock,
+  Moon, Music2, Pause, Play, Radio, Repeat, RotateCcw, Shuffle, SkipBack, SkipForward, Sparkles,
   Sun, TrendingUp, User, Volume2, VolumeX, Wind, Zap, PartyPopper, ListMusic, Library,
 } from "lucide-react";
 import {
-  ALL_SONGS, CATALOG_SIZE, LANGUAGES, MOODS, OCCASION_PRESETS, energyLabel,
-  filterSongs, fisherYates, formatTime, youtubeThumb,
+  ALL_SONGS, CATALOG_SIZE, LANGUAGES, MOODS, OCCASION_PRESETS, artworkFor, energyLabel,
+  filterSongs, fisherYates, formatTime,
   type FilterOpts, type Language, type MoodId, type Song,
 } from "@/lib/songs";
-import { ytDJ } from "@/lib/youtubeEngine";
+import { dj } from "@/lib/playerEngine";
 import NowPlaying from "@/components/NowPlaying";
 import QueuePanel from "@/components/QueuePanel";
 import Waveform from "@/components/Waveform";
-import YouTubeStage from "@/components/YouTubeStage";
 
 const MOOD_ICONS: Record<MoodId, typeof Heart> = {
   dj: Headphones, alone: User, romantic: Heart, party: PartyPopper, chill: Wind,
@@ -33,6 +32,7 @@ const DEFAULT_OPTS: FilterOpts = {
   languages: ["Hindi", "Nepali", "English"], moods: ["dj", "romantic", "party"],
   energy: 82, viralOnly: false,
 };
+const FADE_SECS = 3;
 
 type Tab = "discover" | "mashups" | "library";
 
@@ -42,7 +42,7 @@ export default function Home() {
   const [moods, setMoods] = useState<MoodId[]>(DEFAULT_OPTS.moods);
   const [energy, setEnergy] = useState(82);
   const [viralOnly, setViralOnly] = useState(false);
-  const [crossfadeSecs, setCrossfadeSecs] = useState(3);
+  const [clipSecs, setClipSecs] = useState(30);
   const [volume, setVolume] = useState(80);
   const [crossfade, setCrossfade] = useState(true);
   const [repeat, setRepeat] = useState(false);
@@ -55,8 +55,8 @@ export default function Home() {
   const [launched, setLaunched] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [liveDuration, setLiveDuration] = useState<number | null>(null);
-  const [liveForId, setLiveForId] = useState<string | null>(null);
-  const [activeDeck, setActiveDeck] = useState(0);
+  const [isBlending, setIsBlending] = useState(false);
+  const [activeDeckUi, setActiveDeckUi] = useState(0);
   const [liked, setLiked] = useState<Set<string>>(new Set());
   const [tab, setTab] = useState<Tab>("discover");
   const [queueOpen, setQueueOpen] = useState(true);
@@ -67,11 +67,16 @@ export default function Home() {
   const errSkipRef = useRef(0);
 
   const currentSong: Song = queue[currentIndex] ?? ALL_SONGS[0];
-  const effDuration = liveForId === currentSong.youtubeId && liveDuration ? liveDuration : currentSong.duration;
-  const progress = Math.min(1, currentTime / Math.max(1, effDuration));
+  const effClip = Math.min(liveDuration && liveDuration > 0 ? liveDuration : currentSong.previewSec || 30, clipSecs);
+  const progress = Math.min(1, currentTime / Math.max(1, effClip));
+  const nextIn = Math.max(0, effClip - currentTime);
   const filteredCount = useMemo(
     () => filterSongs({ languages, moods, energy, viralOnly }).length,
     [languages, moods, energy, viralOnly],
+  );
+  const ticker = useMemo(
+    () => [...ALL_SONGS].sort((a, b) => b.viralScore - a.viralScore).slice(0, 14),
+    [],
   );
 
   const flash = useCallback((msg: string) => {
@@ -83,25 +88,49 @@ export default function Home() {
   const toggleInList = <T,>(list: T[], item: T) =>
     list.includes(item) ? list.filter((x) => x !== item) : [...list, item];
 
-  const syncDeck = useCallback(() => setActiveDeck(ytDJ.activeDeck), []);
+  // ── Refs for timers / keyboard / engine callbacks ─────────────────────────
+  const nextRef = useRef<(auto?: boolean) => void>(() => {});
+  const playStateRef = useRef({ playing, clipSecs, crossfade });
+  playStateRef.current = { playing, clipSecs, crossfade };
+  const flashFnRef = useRef(flash); flashFnRef.current = flash;
 
-  // ── Playback core (real YouTube decks) ────────────────────────────────────
+  const djCallbacks = useMemo(() => ({
+    onEnded: () => nextRef.current(true),
+    onError: (msg: string) => {
+      const now = Date.now();
+      if (now - errSkipRef.current < 2000) return;
+      errSkipRef.current = now;
+      flashFnRef.current(msg);
+      if (playStateRef.current.playing) window.setTimeout(() => nextRef.current(false), 700);
+    },
+  }), []);
+
+  const ensureEngine = useCallback(() => {
+    dj.init(djCallbacks);
+  }, [djCallbacks]);
+
+  const syncDeck = useCallback(() => setActiveDeckUi(dj.activeDeck), []);
+
+  // ── Playback core (two-deck preview DJ) ────────────────────────────────────
   const startAt = useCallback((index: number, list: Song[], useCrossfade: boolean) => {
     const song = list[index];
     if (!song) return;
+    ensureEngine();
     setLaunched(true); setPlaying(true);
-    if (useCrossfade && crossfade && crossfadeSecs > 0) {
-      ytDJ.crossfadeTo(song.youtubeId, crossfadeSecs, () => {
-        setCurrentIndex(index); setCurrentTime(0); setLiveForId(null); setLiveDuration(null);
+    if (useCrossfade && crossfade) {
+      setIsBlending(true);
+      dj.crossfadeTo(song, FADE_SECS, () => {
+        setCurrentIndex(index); setCurrentTime(0); setLiveDuration(null);
+        setIsBlending(false); syncDeck();
         transitioningRef.current = false;
       });
     } else {
-      ytDJ.playById(song.youtubeId);
+      dj.play(song);
       syncDeck();
-      setCurrentIndex(index); setCurrentTime(0); setLiveForId(null); setLiveDuration(null);
+      setCurrentIndex(index); setCurrentTime(0); setLiveDuration(null);
       transitioningRef.current = false;
     }
-  }, [crossfade, crossfadeSecs, syncDeck]);
+  }, [crossfade, ensureEngine, syncDeck]);
 
   const launchMix = useCallback((overrides?: Partial<FilterOpts>) => {
     const opts: FilterOpts = {
@@ -113,29 +142,29 @@ export default function Home() {
     const pool = filterSongs(opts);
     const next = shuffleOn ? fisherYates(pool) : [...pool].sort((a, b) => b.viralScore - a.viralScore);
     if (!next.length) { flash("No songs match — widen your filters and try again."); return; }
-    ytDJ.setVolume(volume);
-    setQueue(next); setCurrentIndex(0); setCurrentTime(0); setLiveForId(null); setLiveDuration(null);
+    ensureEngine();
+    dj.setVolume(volume / 100);
+    setQueue(next); setCurrentIndex(0); setCurrentTime(0); setLiveDuration(null);
     setLaunched(true); setPlaying(true);
-    ytDJ.playById(next[0].youtubeId);
-    syncDeck();
-    flash(`Now playing real songs — ${next.length} official YouTube videos shuffled for your vibe.`);
+    dj.play(next[0]); syncDeck();
+    flash(`DJ live — ${next.length} real songs, ${clipSecs}s main-hook clips, crossfading like a club set.`);
     if (typeof window !== "undefined" && window.innerWidth < 1024) {
       document.getElementById("player")?.scrollIntoView({ behavior: "smooth", block: "start" });
     }
-  }, [languages, moods, energy, viralOnly, volume, shuffleOn, flash, syncDeck]);
+  }, [languages, moods, energy, viralOnly, volume, shuffleOn, clipSecs, flash, ensureEngine, syncDeck]);
 
   const togglePlay = useCallback(() => {
     if (!launched) { launchMix(); return; }
-    if (playing) { ytDJ.pause(); setPlaying(false); }
-    else { ytDJ.setVolume(volume); ytDJ.resume(currentSong.youtubeId); syncDeck(); setPlaying(true); }
-  }, [launched, playing, launchMix, volume, currentSong, syncDeck]);
+    if (playing) { dj.pause(); setPlaying(false); }
+    else { ensureEngine(); dj.setVolume(volume / 100); dj.resume(currentSong); syncDeck(); setPlaying(true); }
+  }, [launched, playing, launchMix, volume, currentSong, ensureEngine, syncDeck]);
 
   const nextTrack = useCallback((auto = false) => {
     if (transitioningRef.current) return;
     let idx = currentIndex + 1;
     if (idx >= queue.length) {
       if (auto && !repeat) {
-        ytDJ.stop(); setPlaying(false); setCurrentTime(0);
+        dj.stop(); setPlaying(false); setCurrentTime(0);
         flash("Mix finished — hit Reshuffle Queue for a fresh drop."); return;
       }
       idx = 0;
@@ -144,42 +173,42 @@ export default function Home() {
     startAt(idx, queue, launched && playing);
     window.setTimeout(() => { transitioningRef.current = false; }, 400);
   }, [currentIndex, queue, repeat, launched, playing, startAt, flash]);
+  nextRef.current = nextTrack;
 
   const prevTrack = useCallback(() => {
-    if (currentTime > 3) { setCurrentTime(0); ytDJ.seekTo(0); return; }
+    if (currentTime > 3) { setCurrentTime(0); dj.seekTo(0); return; }
     const idx = currentIndex > 0 ? currentIndex - 1 : queue.length - 1;
     if (launched) startAt(idx, queue, false);
-    else { setCurrentIndex(idx); setCurrentTime(0); setLiveForId(null); }
+    else { setCurrentIndex(idx); setCurrentTime(0); setLiveDuration(null); }
   }, [currentTime, currentIndex, queue, launched, startAt]);
 
   const reshuffleQueue = useCallback(() => {
     const base = tab === "library" && liked.size ? ALL_SONGS.filter((s) => liked.has(s.id)) : filterSongs({ languages, moods, energy, viralOnly });
     const next = fisherYates(base);
     if (!next.length) { flash("Nothing to reshuffle yet — pick a language first."); return; }
-    setQueue(next); setCurrentIndex(0); setCurrentTime(0); setLiveForId(null); setLiveDuration(null);
+    setQueue(next); setCurrentIndex(0); setCurrentTime(0); setLiveDuration(null);
     if (launched && playing) {
-      transitioningRef.current = true;
-      ytDJ.crossfadeTo(next[0].youtubeId, crossfade ? crossfadeSecs : 0.5, () => {
-        setCurrentIndex(0); transitioningRef.current = false;
+      transitioningRef.current = true; setIsBlending(true);
+      dj.crossfadeTo(next[0], crossfade ? FADE_SECS : 0.5, () => {
+        setCurrentIndex(0); setIsBlending(false); syncDeck(); transitioningRef.current = false;
       });
-      syncDeck();
     }
     flash(`Queue reshuffled — ${next.length} real songs in a fresh order.`);
-  }, [languages, moods, energy, viralOnly, launched, playing, tab, liked, flash, crossfade, crossfadeSecs, syncDeck]);
+  }, [languages, moods, energy, viralOnly, launched, playing, tab, liked, flash, crossfade, syncDeck]);
 
   const playFromQueue = (index: number) => {
     const song = queue[index]; if (!song) return;
-    setCurrentIndex(index); setCurrentTime(0); setLiveForId(null); setLiveDuration(null);
+    ensureEngine();
+    setCurrentIndex(index); setCurrentTime(0); setLiveDuration(null);
     setLaunched(true); setPlaying(true);
-    ytDJ.setVolume(volume);
-    ytDJ.playById(song.youtubeId);
-    syncDeck();
+    dj.setVolume(volume / 100);
+    dj.play(song); syncDeck();
   };
 
   const handleSeek = (ratio: number) => {
-    const t = ratio * effDuration;
+    const t = ratio * effClip;
     setCurrentTime(t);
-    if (launched) ytDJ.seekTo(t);
+    if (launched) dj.seekTo(t);
   };
 
   const toggleLike = (song: Song) => {
@@ -200,65 +229,41 @@ export default function Home() {
       flash(t === "library" ? "Your Library is empty — tap the heart on any song to save it here." : "No DJ-ready songs match those filters yet.");
       return;
     }
-    setQueue(list); setCurrentIndex(0); setCurrentTime(0); setLiveForId(null); setLiveDuration(null);
+    setQueue(list); setCurrentIndex(0); setCurrentTime(0); setLiveDuration(null);
     if (launched && playing) {
-      transitioningRef.current = true;
-      ytDJ.crossfadeTo(list[0].youtubeId, crossfade ? crossfadeSecs : 0.5, () => { transitioningRef.current = false; });
-      syncDeck();
+      transitioningRef.current = true; setIsBlending(true);
+      dj.crossfadeTo(list[0], crossfade ? FADE_SECS : 0.5, () => {
+        setIsBlending(false); syncDeck(); transitioningRef.current = false;
+      });
     }
   };
 
-  // ── Refs for timers / keyboard / YouTube callbacks ────────────────────────
-  const stateRef = useRef({ playing, currentTime, effDuration, crossfade, crossfadeSecs });
-  stateRef.current = { playing, currentTime, effDuration, crossfade, crossfadeSecs };
-  const nextRef = useRef(nextTrack); nextRef.current = nextTrack;
-  const playRef = useRef(togglePlay); playRef.current = togglePlay;
-  const prevRef = useRef(prevTrack); prevRef.current = prevTrack;
-  const songRef = useRef(currentSong); songRef.current = currentSong;
-  const flashFnRef = useRef(flash); flashFnRef.current = flash;
-
-  // Poll the real player clock; auto-crossfade before the track ends.
+  // Poll the live deck clock; auto-blend into the next hook before this one ends.
   useEffect(() => {
     if (!playing) return;
     const iv = window.setInterval(() => {
-      const times = ytDJ.getTimes();
-      if (times && times.duration > 0) {
-        setCurrentTime(times.current);
-        setLiveDuration(times.duration);
-        setLiveForId(songRef.current.youtubeId);
-        const s = stateRef.current;
-        if (s.crossfade && s.crossfadeSecs > 0 && !ytDJ.crossfading) {
-          const remaining = times.duration - times.current;
-          if (remaining <= s.crossfadeSecs + 0.15 && remaining > 0 && !transitioningRef.current) {
-            nextRef.current(true);
-          }
-        }
+      const times = dj.getTimes();
+      if (!times) return;
+      setCurrentTime(times.current);
+      setLiveDuration(times.duration);
+      const s = playStateRef.current;
+      if (s.crossfade && !dj.crossfading && !transitioningRef.current) {
+        const clipEnd = Math.min(times.duration || 30, s.clipSecs);
+        const remaining = clipEnd - times.current;
+        if (remaining <= FADE_SECS + 0.15 && remaining > 0) nextRef.current(true);
       }
-    }, 250);
+    }, 200);
     return () => window.clearInterval(iv);
   }, [playing]);
 
-  // YouTube ended / error callbacks (registered once by YouTubeStage).
-  const ytCallbacks = useMemo(() => ({
-    onEnded: () => nextRef.current(true),
-    onDeckSwitch: () => setActiveDeck(ytDJ.activeDeck),
-    onError: (videoId: string, code: number) => {
-      const now = Date.now();
-      if (now - errSkipRef.current < 1500) return;
-      errSkipRef.current = now;
-      if (videoId === songRef.current.youtubeId) {
-        flashFnRef.current(`"${songRef.current.title}" can't be embedded here (code ${code}) — skipping to the next song.`);
-        window.setTimeout(() => nextRef.current(false), 600);
-      }
-    },
-  }), []);
-
   // ── Keyboard shortcuts ────────────────────────────────────────────────────
+  const toggleRef = useRef(togglePlay); toggleRef.current = togglePlay;
+  const prevRef = useRef(prevTrack); prevRef.current = prevTrack;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      if (e.code === "Space") { e.preventDefault(); playRef.current(); }
+      if (e.code === "Space") { e.preventDefault(); toggleRef.current(); }
       else if (e.key === "ArrowRight") nextRef.current(false);
       else if (e.key === "ArrowLeft") prevRef.current();
     };
@@ -282,16 +287,15 @@ export default function Home() {
       <div className="pointer-events-none absolute -top-32 left-1/4 h-96 w-96 rounded-full bg-cyan-500/15 blur-[120px]" />
       <div className="pointer-events-none absolute right-0 top-40 h-96 w-96 rounded-full bg-violet-600/15 blur-[120px]" />
 
-      {/* ── Header ─────────────────────────────────────────────────────── */}
       <header className="sticky top-0 z-40 border-b border-white/[0.07] bg-[#0B0D14]/80 backdrop-blur-xl">
         <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-400 to-violet-500 shadow-glow">
-              <AudioLines className="h-5 w-5 text-white" />
+              <Disc3 className="h-5 w-5 text-white" />
             </div>
             <div className="leading-none">
               <p className="text-[17px] font-black tracking-wide">MASHUP<span className="bg-gradient-to-r from-cyan-300 to-violet-400 bg-clip-text text-transparent">VAULT</span></p>
-              <p className="mt-0.5 text-[9px] font-semibold uppercase tracking-[0.28em] text-slate-500">Real Song Radio</p>
+              <p className="mt-0.5 text-[9px] font-semibold uppercase tracking-[0.28em] text-slate-500">DJ Hook Radio · No Ads</p>
             </div>
           </div>
 
@@ -322,6 +326,21 @@ export default function Home() {
           ))}
         </div>
       </header>
+
+      {/* trending ticker */}
+      <div className="relative overflow-hidden border-b border-white/[0.06] bg-black/40 py-1.5">
+        <div className="flex w-max animate-[mv-marquee_38s_linear_infinite] gap-0 whitespace-nowrap">
+          {[0, 1].map((copy) => (
+            <span key={copy} aria-hidden={copy === 1} className="flex items-center">
+              {ticker.map((s) => (
+                <span key={`${copy}-${s.id}`} className="mx-4 flex items-center gap-1.5 text-[11px] font-bold tracking-wide text-slate-300">
+                  <Flame className="h-3 w-3 text-amber-400" /> {s.title} <span className="font-medium text-slate-500">· {s.artists.split(/[,&·]/)[0].trim()}</span>
+                </span>
+              ))}
+            </span>
+          ))}
+        </div>
+      </div>
 
       <AnimatePresence>
         {notice && (
@@ -482,7 +501,7 @@ export default function Home() {
                   <button onClick={() => setViralOnly((v) => !v)} className="mt-5 flex w-full items-center justify-between rounded-2xl border border-white/10 bg-white/[0.04] px-4 py-3 text-left transition hover:border-white/25">
                     <span>
                       <span className="flex items-center gap-1.5 text-xs font-bold text-white"><Flame className="h-3.5 w-3.5 text-amber-300" /> Viral Hits Only</span>
-                      <span className="mt-0.5 block text-[10px] text-slate-400">{viralOnly ? "Only the biggest trending videos right now" : `All ${CATALOG_SIZE} real viral songs unlocked`}</span>
+                      <span className="mt-0.5 block text-[10px] text-slate-400">{viralOnly ? "Only the biggest trending songs right now" : `All ${CATALOG_SIZE} real viral songs unlocked`}</span>
                     </span>
                     <span className={`relative h-6 w-11 shrink-0 rounded-full transition ${viralOnly ? "bg-gradient-to-r from-cyan-400 to-violet-500" : "bg-white/15"}`}>
                       <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all ${viralOnly ? "left-[22px]" : "left-0.5"}`} />
@@ -502,7 +521,7 @@ export default function Home() {
                     <button onClick={() => launchMix()}
                       className="glow-anim flex flex-1 flex-col items-center rounded-2xl bg-gradient-to-r from-cyan-400 via-sky-400 to-violet-500 py-3 text-white transition hover:brightness-110">
                       <span className="flex items-center gap-2 text-sm font-black tracking-widest"><Shuffle className="h-4 w-4" /> SHUFFLE & LAUNCH MIX</span>
-                      <span className="mt-0.5 text-[10px] font-medium text-white/80">Plays the real official videos on YouTube · auto-starts</span>
+                      <span className="mt-0.5 text-[10px] font-medium text-white/80">30s main-hook clips · DJ crossfade · no ads</span>
                     </button>
                   </div>
                 </motion.div>
@@ -512,30 +531,30 @@ export default function Home() {
 
           <div className="grid grid-cols-3 gap-2.5">
             <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-3 text-center backdrop-blur-md">
-              <p className="text-sm font-black text-red-400">{CATALOG_SIZE} real videos</p>
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Official YouTube</p>
+              <p className="text-sm font-black text-cyan-300">{CATALOG_SIZE} real songs</p>
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">8 languages</p>
             </div>
             <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-3 text-center backdrop-blur-md">
-              <p className="text-sm font-black text-cyan-300">{LANGUAGES.length} languages</p>
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Hindi · Nepali · +6</p>
+              <p className="text-sm font-black text-violet-300">30s hooks</p>
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Main part only</p>
             </div>
             <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-3 text-center backdrop-blur-md">
-              <p className="text-sm font-black text-violet-300">{MOODS.length} moods</p>
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">incl. wedding DJ</p>
+              <p className="text-sm font-black text-emerald-300">0 ads</p>
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">No video · no breaks</p>
             </div>
           </div>
           <p className="px-1 text-[11px] leading-relaxed text-slate-500">
-            Real songs stream via official YouTube embeds — all audio/video belongs to the artists, labels and
-            channels shown. Many of these tracks are the same sounds trending on TikTok/Instagram — use
-            “Find this sound on TikTok” under Now Playing. Shortcuts: <b className="text-slate-300">Space</b> play/pause · <b className="text-slate-300">← →</b> prev/next.
+            Every song plays its official ~30-second main-hook preview (Apple&nbsp;iTunes) — real audio of the
+            chorus, DJ-crossfaded with no ads and no video player. Full-song links to YouTube, TikTok sounds
+            and Apple Music sit under Now Playing. Shortcuts: <b className="text-slate-300">Space</b> play/pause · <b className="text-slate-300">← →</b> prev/next.
           </p>
         </section>
 
-        {/* ═══ RIGHT · LIVE PLAYER ═══════════════════════════════════════ */}
+        {/* ═══ RIGHT · DJ BOOTH ════════════════════════════════════════════ */}
         <section id="player" className="scroll-mt-24 space-y-4">
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-violet-400/40 bg-violet-500/15 px-3 py-1.5 text-[10px] font-black tracking-widest text-violet-200">
-              <Radio className="h-3.5 w-3.5 animate-pulse" /> LIVE DJ · {CATALOG_SIZE} REAL VIRAL SONGS LOADED
+              <Radio className="h-3.5 w-3.5 animate-pulse" /> LIVE DJ BOOTH · {CATALOG_SIZE} REAL SONGS
             </span>
             <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-[10px] font-semibold text-slate-300">
               <TrendingUp className="h-3.5 w-3.5 text-cyan-300" /> {filteredCount} match your vibe
@@ -545,8 +564,6 @@ export default function Home() {
               <ListMusic className="h-3.5 w-3.5 text-cyan-300" /> {queueOpen ? "Hide Queue" : "Up-Next Queue"}
             </button>
           </div>
-
-          <YouTubeStage song={currentSong} activeDeck={activeDeck} callbacks={ytCallbacks} />
 
           <div className={`grid gap-4 ${queueOpen ? "xl:grid-cols-2" : ""}`}>
             <NowPlaying song={currentSong} playing={playing} liked={liked.has(currentSong.id)} onToggleLike={() => toggleLike(currentSong)} />
@@ -561,18 +578,48 @@ export default function Home() {
             )}
           </div>
 
-          <div className="rounded-3xl border border-white/10 bg-white/[0.04] p-4 backdrop-blur-md sm:p-5">
-            <Waveform key={currentSong.id} seed={currentSong.seed} progress={progress} playing={playing} onSeek={handleSeek} />
-            <div className="mt-1 flex items-center justify-between text-xs tabular-nums text-slate-300">
-              <span>{formatTime(currentTime)} <span className="text-slate-500">/ {formatTime(effDuration)}</span></span>
-              <span className="text-slate-500">drag waveform to seek</span>
-              <span>-{formatTime(effDuration - currentTime)} <span className="text-slate-500">left</span></span>
+          {/* Deck / mixer card */}
+          <div className={`rounded-3xl border bg-white/[0.04] p-4 backdrop-blur-md transition-shadow sm:p-5 ${isBlending ? "border-cyan-400/50 shadow-glow" : "border-white/10"}`}>
+            {/* deck lights + countdown */}
+            <div className="mb-1 flex flex-wrap items-center gap-2">
+              {[0, 1].map((d) => (
+                <span key={d}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[10px] font-black tracking-widest transition ${
+                    activeDeckUi === d
+                      ? `border-cyan-400/60 bg-cyan-400/15 text-cyan-200 ${isBlending ? "mv-deckblink" : ""}`
+                      : "border-white/10 bg-white/[0.03] text-slate-500"}`}>
+                  <span className={`h-1.5 w-1.5 rounded-full ${activeDeckUi === d ? "bg-cyan-300 shadow-[0_0_6px_#22d3ee]" : "bg-slate-600"}`} />
+                  DECK {d === 0 ? "A" : "B"}
+                </span>
+              ))}
+              <span className="ml-auto flex items-baseline gap-1.5 font-mono">
+                {isBlending ? (
+                  <span className="mv-deckblink text-[11px] font-black tracking-widest text-cyan-300">♪ BLENDING…</span>
+                ) : (
+                  <>
+                    <span className="text-[9px] font-bold tracking-widest text-slate-500">NEXT HOOK IN</span>
+                    <span className="text-lg font-black tabular-nums text-white">{formatTime(nextIn)}</span>
+                  </>
+                )}
+              </span>
             </div>
 
+            <Waveform key={currentSong.id} seed={currentSong.seed} progress={progress} playing={playing} onSeek={handleSeek} />
+            <div className="mt-1 flex items-center justify-between text-xs tabular-nums text-slate-300">
+              <span>{formatTime(currentTime)} <span className="text-slate-500">/ {formatTime(effClip)} hook</span></span>
+              <span className="text-slate-500">drag waveform to seek · full song {formatTime(currentSong.duration)}</span>
+              <span>-{formatTime(nextIn)} <span className="text-slate-500">to blend</span></span>
+            </div>
+
+            {/* transport */}
             <div className="mt-4 flex items-center justify-center gap-3 sm:gap-5">
               <button onClick={() => setShuffleOn((v) => !v)} title="Shuffle mode"
                 className={`rounded-full p-2 transition ${shuffleOn ? "text-cyan-300" : "text-slate-500 hover:text-white"}`}>
                 <Shuffle className="h-[18px] w-[18px]" />
+              </button>
+              <button onClick={() => { setCurrentTime(0); dj.seekTo(0); }} title="CUE — restart hook"
+                className="rounded-full border border-amber-400/40 bg-amber-400/10 px-2.5 py-1.5 font-mono text-[10px] font-black tracking-widest text-amber-300 transition hover:bg-amber-400/20">
+                CUE
               </button>
               <button onClick={prevTrack} title="Previous (←)" className="rounded-full p-2 text-slate-200 transition hover:bg-white/10">
                 <SkipBack className="h-6 w-6 fill-current" />
@@ -581,8 +628,11 @@ export default function Home() {
                 className="glow-anim flex h-14 w-14 items-center justify-center rounded-full bg-gradient-to-br from-cyan-400 to-violet-500 text-white transition hover:scale-105">
                 {playing ? <Pause className="h-6 w-6 fill-white" /> : <Play className="ml-0.5 h-6 w-6 fill-white" />}
               </button>
-              <button onClick={() => nextTrack(false)} title="Next (→)" className="rounded-full p-2 text-slate-200 transition hover:bg-white/10">
+              <button onClick={() => nextTrack(false)} title="Next hook (→)" className="rounded-full p-2 text-slate-200 transition hover:bg-white/10">
                 <SkipForward className="h-6 w-6 fill-current" />
+              </button>
+              <button onClick={() => { setCurrentTime(0); dj.seekTo(0); }} title="Replay hook" className="rounded-full p-2 text-slate-500 transition hover:text-white">
+                <RotateCcw className="h-[18px] w-[18px]" />
               </button>
               <button onClick={() => setRepeat((v) => !v)} title="Repeat queue"
                 className={`rounded-full p-2 transition ${repeat ? "text-cyan-300" : "text-slate-500 hover:text-white"}`}>
@@ -590,27 +640,28 @@ export default function Home() {
               </button>
             </div>
 
+            {/* mixer controls */}
             <div className="mt-5 grid gap-4 border-t border-white/[0.07] pt-4 sm:grid-cols-3">
               <div>
                 <div className="flex items-center justify-between text-[11px] font-semibold text-slate-300">
-                  <span className="flex items-center gap-1"><Volume2 className="h-3.5 w-3.5 text-cyan-300" /> Volume</span><span>{volume}%</span>
+                  <span className="flex items-center gap-1"><Volume2 className="h-3.5 w-3.5 text-cyan-300" /> Master Volume</span><span>{volume}%</span>
                 </div>
                 <input type="range" min={0} max={100} value={volume} aria-label="Volume"
-                  onChange={(e) => { const v = +e.target.value; setVolume(v); ytDJ.setVolume(v); }}
+                  onChange={(e) => { const v = +e.target.value; setVolume(v); dj.setVolume(v / 100); }}
                   className="mv-range mv-range-sm mt-2 w-full" />
-                <button onClick={() => { const v = volume === 0 ? 80 : 0; setVolume(v); ytDJ.setVolume(v); }} className="mt-1 text-[10px] font-bold text-slate-400 hover:text-white">
+                <button onClick={() => { const v = volume === 0 ? 80 : 0; setVolume(v); dj.setVolume(v / 100); }} className="mt-1 text-[10px] font-bold text-slate-400 hover:text-white">
                   {volume === 0 ? <span className="flex items-center gap-1"><Volume2 className="h-3 w-3" /> Unmute</span> : <span className="flex items-center gap-1"><VolumeX className="h-3 w-3" /> Mute</span>}
                 </button>
               </div>
 
               <div>
                 <div className="flex items-center justify-between text-[11px] font-semibold text-slate-300">
-                  <span>Crossfade Length</span><span>{crossfadeSecs}s</span>
+                  <span>Hook Length</span><span>{clipSecs}s</span>
                 </div>
-                <input type="range" min={0} max={6} step={1} value={crossfadeSecs} aria-label="Crossfade length in seconds"
-                  onChange={(e) => setCrossfadeSecs(+e.target.value)}
+                <input type="range" min={10} max={30} step={5} value={clipSecs} aria-label="Hook clip length in seconds"
+                  onChange={(e) => setClipSecs(+e.target.value)}
                   className="mv-range mv-range-sm mt-2 w-full" />
-                <p className="mt-1 text-[10px] text-slate-500">DJ blends real audio between songs</p>
+                <p className="mt-1 text-[10px] text-slate-500">Main part only — DJ switches hooks</p>
               </div>
 
               <div className="flex flex-col items-stretch gap-2">
@@ -622,14 +673,14 @@ export default function Home() {
                   </span>
                 </button>
                 <button onClick={reshuffleQueue}
-                  className="flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-400/90 to-violet-500/90 px-3 py-2 text-[11px] font-black tracking-wide text-white transition hover:brightness-110">
+                  className="flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-400/90 to-violet-500/90 px-3 py-2 text-[11px] font-black tracking-widest text-white transition hover:brightness-110">
                   <Shuffle className="h-3.5 w-3.5" /> RESHUFFLE QUEUE
                 </button>
               </div>
             </div>
-            <p className="mt-3 text-center text-[10px] text-slate-500">
-              {crossfade && crossfadeSecs > 0 ? `DJ crossfade ON — ${crossfadeSecs}s smooth blends of the real audio between tracks.` : "Crossfade OFF — hard cuts between tracks."}
-              {" "}· Track {currentIndex + 1} of {queue.length} · {currentSong.channel}
+            <p className="mt-3 text-center font-mono text-[10px] tracking-wide text-slate-500">
+              {crossfade ? `AUTO DJ ON · ${FADE_SECS}s BLENDS · ${clipSecs}s HOOKS` : "AUTO DJ OFF · HARD CUTS"}
+              {" "}· TRACK {currentIndex + 1}/{queue.length} · {currentSong.bpm} BPM
             </p>
           </div>
         </section>
@@ -639,10 +690,10 @@ export default function Home() {
         <div className="fixed inset-x-0 bottom-0 z-40 border-t border-white/10 bg-[#0d1019]/95 px-4 py-2.5 backdrop-blur-xl lg:hidden">
           <div className="flex items-center gap-3">
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={youtubeThumb(currentSong, "default")} alt="" className="h-10 w-14 shrink-0 rounded-lg object-cover" />
+            <img src={artworkFor(currentSong, 100)} alt="" className="h-10 w-10 shrink-0 rounded-lg object-cover" />
             <div className="min-w-0 flex-1">
               <p className="truncate text-xs font-bold">{currentSong.title}</p>
-              <p className="text-[10px] tabular-nums text-slate-400">{formatTime(currentTime)} / {formatTime(effDuration)}</p>
+              <p className="text-[10px] tabular-nums text-slate-400">{formatTime(currentTime)} / {formatTime(effClip)} hook · next in {formatTime(nextIn)}</p>
             </div>
             <button onClick={prevTrack} className="p-1.5 text-slate-300"><SkipBack className="h-5 w-5 fill-current" /></button>
             <button onClick={togglePlay} className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-cyan-400 to-violet-500">

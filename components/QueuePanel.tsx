@@ -3,7 +3,7 @@
 import { useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { Flame, GripVertical, Heart, Play, Search, Shuffle, X } from "lucide-react";
-import { formatTime, youtubeThumb, type Song } from "@/lib/songs";
+import { artworkFor, formatTime, type Song } from "@/lib/songs";
 
 interface Props {
   queue: Song[];
@@ -94,7 +94,7 @@ export default function QueuePanel({ queue, currentIndex, playing, liked, onPlay
               <GripVertical className="h-4 w-4 shrink-0 cursor-grab text-slate-600 group-hover:text-slate-400 active:cursor-grabbing" />
               <div className="relative h-11 w-[68px] shrink-0 overflow-hidden rounded-lg border border-white/15">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={youtubeThumb(song, "mqdefault")} alt="" loading="lazy" className="h-full w-full object-cover" />
+                <img src={artworkFor(song, 100)} alt="" loading="lazy" className="h-full w-full object-cover" />
                 <span className="absolute inset-0 flex items-center justify-center bg-black/35">
                   {isCurrent && playing ? (
                     <span className="flex items-end gap-[2px]">
@@ -119,10 +119,10 @@ export default function QueuePanel({ queue, currentIndex, playing, liked, onPlay
                   maskImage: "linear-gradient(90deg,transparent,black 8%,black 92%,transparent)",
                   WebkitMaskImage: "linear-gradient(90deg,transparent,black 8%,black 92%,transparent)",
                 }} />
-                <p className="mt-0.5 truncate text-[10px] text-slate-500">{song.artists} · {song.language} · {song.bpm} BPM</p>
+                <p className="mt-0.5 truncate text-[10px] text-slate-500">{song.artists} · {song.language} · {song.bpm} BPM · full {formatTime(song.duration)}</p>
               </div>
 
-              <span className="shrink-0 text-[11px] tabular-nums text-slate-400">{formatTime(song.duration)}</span>
+              <span className="shrink-0 text-[11px] font-semibold tabular-nums text-cyan-200" title="Hook preview length">0:{String(song.previewSec).padStart(2, "0")}</span>
 
               {song.viralScore >= 93 && (
                 <span className="hidden shrink-0 items-center gap-0.5 rounded-full bg-cyan-400/15 px-1.5 py-0.5 text-[9px] font-bold text-cyan-300 sm:inline-flex">

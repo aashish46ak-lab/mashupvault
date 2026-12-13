@@ -56,3 +56,16 @@ input[type="range"].mv-range-sm::-moz-range-thumb { width: 15px; height: 15px; b
   0% { transform: scaleY(0.25); }
   100% { transform: scaleY(1); }
 }
+
+/* trending ticker marquee */
+@keyframes mv-marquee {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+
+/* deck light blink while a crossfade blend is running */
+@keyframes mv-deckblink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.25; }
+}
+.mv-deckblink { animation: mv-deckblink 0.7s ease-in-out infinite; }
