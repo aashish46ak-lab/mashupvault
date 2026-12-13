@@ -16,12 +16,12 @@ npm run dev        # http://localhost:3000
 ```
 
 ## How it works
-- **Catalog (`lib/songs.ts`)** — 190 real viral songs with real titles,
+- **Catalog (`lib/songs.ts`)** — 1,386 real songs with real titles,
   artists, album artwork and official preview streams:
-  English 88 · Hindi 44 · Punjabi 23 · Korean 14 · Tamil 8 · Spanish 6 ·
-  Nepali 5 · Bhojpuri 2. Headliners include Kesariya, Tum Hi Ho,
-  Kutu Ma Kutu, Phool Ko Thunga, Tauba Tauba, Pasoori, APT., Blinding
-  Lights, Uptown Funk, Arabic Kuthu, Lollipop Lagelu…
+  English 393 · Hindi 248 · Korean 159 · Spanish 159 · Punjabi 157 ·
+  Nepali 114 · Tamil 82 · Bhojpuri 74. Headliners include Kesariya,
+  Tum Hi Ho, Kutu Ma Kutu, Phool Ko Thunga, Tauba Tauba, Pasoori, APT.,
+  Blinding Lights, Uptown Funk, Arabic Kuthu, Lollipop Lagelu…
   **Add a song:** append one row with its iTunes `previewUrl` (find the
   track on music.apple.com), artwork URL, language, moods and energy.
 - **Wizard** — Languages multi-select (Hindi / Nepali / English + 5 more)
@@ -30,14 +30,19 @@ npm run dev        # http://localhost:3000
   Study**) → Energy slider + Viral-Only toggle → *Shuffle & Launch Mix*.
   One-tap occasion presets (Wedding, Birthday, Festival, Gym Beast,
   Late Night Drive, Club Night, Heartbreak…) launch a full DJ set instantly.
-- **Preview DJ engine (`lib/playerEngine.ts`)** — two `<audio>` decks.
-  Auto-DJ crossfades (3 s) the real preview audio into the next song's
-  hook; **Hook Length** slider sets the clip to 10–30 s; **CUE** restarts
-  the hook; the booth shows Deck A/B lights, a "next hook in" countdown,
-  BPM/energy readouts and a trending ticker.
-- **Player** — real album artwork on a spinning vinyl, VU meter, seeded
-  waveform scrubber (drag to seek inside the hook), up-next queue with
-  search, drag-to-reorder and click-to-play, likes → Library tab.
+- **DJ engine (`lib/playerEngine.ts`)** — two Web-Audio decks with
+  per-deck 3-band EQ, a master compressor, and **beat-matched blends**
+  (tempo sync, beat-phase alignment, bass swap; blends start on bar
+  lines). **Hook Length** slider sets the clip to 10–30 s; **CUE**
+  restarts the hook; the booth shows Deck A/B lights, a "next hook in"
+  countdown, BPM/energy readouts and an animated DJ character that
+  dances in time with each song's beat.
+- **Sound panel** — EQ presets (Balanced / Bass Boost / Vocal / Party /
+  Night) plus Bass/Mid/Treble sliders (−6…+6 dB).
+- **Player** — clean professional layout: real album artwork + spinning
+  vinyl + beat-synced dancing DJ character, VU meter, seeded waveform
+  scrubber (drag to seek inside the hook), up-next queue (300-track mixes)
+  with search, drag-to-reorder and click-to-play, likes → Library tab.
   Shortcuts: `Space` play/pause, `←`/`→` prev/next hook.
 
 > Note on EchoMusicApp/Desktop: that's a native Go desktop player that

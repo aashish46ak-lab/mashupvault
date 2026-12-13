@@ -48,7 +48,7 @@ export default function QueuePanel({ queue, currentIndex, playing, liked, onPlay
           VIRAL MASHUP QUEUE <span className="font-medium normal-case tracking-normal text-slate-500">({queue.length.toLocaleString()} Tracks)</span>
         </h2>
         <div className="flex items-center gap-1">
-          <button onClick={onReshuffle} title="Reshuffle queue" className="rounded-lg border border-white/10 bg-white/5 p-1.5 text-cyan-300 transition hover:bg-cyan-400/15">
+          <button onClick={onReshuffle} title="Reshuffle queue" className="rounded-lg border border-white/10 bg-white/5 p-1.5 text-zinc-200 transition hover:bg-white/[0.07]">
             <Shuffle className="h-3.5 w-3.5" />
           </button>
           {onClose && (
@@ -66,7 +66,7 @@ export default function QueuePanel({ queue, currentIndex, playing, liked, onPlay
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search queue — title, artist, mood…"
-            className="w-full rounded-xl border border-white/10 bg-black/30 py-2 pl-8 pr-3 text-xs text-white placeholder:text-slate-500 focus:border-cyan-400/60 focus:outline-none"
+            className="w-full rounded-xl border border-white/10 bg-black/30 py-2 pl-8 pr-3 text-xs text-white placeholder:text-slate-500 focus:border-zinc-400 focus:outline-none"
           />
         </div>
         <p className="mt-1.5 text-[10px] text-slate-500">Drag ⠿ to reorder · click a row to play instantly</p>
@@ -88,7 +88,7 @@ export default function QueuePanel({ queue, currentIndex, playing, liked, onPlay
               onDragOver={(e) => { e.preventDefault(); if (dragIdx !== null && dragIdx !== index) move(dragIdx, index); setDragIdx(index); }}
               onClick={() => onPlayIndex(index)}
               className={`group flex cursor-pointer items-center gap-2.5 rounded-2xl px-2 py-2 transition ${
-                isCurrent ? "border border-cyan-400/35 bg-cyan-400/[0.08]" : "border border-transparent hover:bg-white/[0.045]"
+                isCurrent ? "border border-white/25 bg-white/[0.05]" : "border border-transparent hover:bg-white/[0.045]"
               }`}
             >
               <GripVertical className="h-4 w-4 shrink-0 cursor-grab text-slate-600 group-hover:text-slate-400 active:cursor-grabbing" />
@@ -109,7 +109,7 @@ export default function QueuePanel({ queue, currentIndex, playing, liked, onPlay
               </div>
 
               <div className="min-w-0 flex-1">
-                <p className={`truncate text-xs font-semibold ${isCurrent ? "text-cyan-200" : "text-slate-100"}`}>
+                <p className={`truncate text-xs font-semibold ${isCurrent ? "text-zinc-50" : "text-slate-100"}`}>
                   {index + 1}. {song.title}
                 </p>
                 <div className="mt-1 h-[9px] w-24 rounded-full opacity-80" aria-hidden style={{
@@ -122,11 +122,11 @@ export default function QueuePanel({ queue, currentIndex, playing, liked, onPlay
                 <p className="mt-0.5 truncate text-[10px] text-slate-500">{song.artists} · {song.language} · {song.bpm} BPM · full {formatTime(song.duration)}</p>
               </div>
 
-              <span className="shrink-0 text-[11px] font-semibold tabular-nums text-cyan-200" title="Hook preview length">0:{String(song.previewSec).padStart(2, "0")}</span>
+              <span className="shrink-0 text-[11px] font-semibold tabular-nums text-zinc-50" title="Hook preview length">0:{String(song.previewSec).padStart(2, "0")}</span>
 
               {song.viralScore >= 93 && (
-                <span className="hidden shrink-0 items-center gap-0.5 rounded-full bg-cyan-400/15 px-1.5 py-0.5 text-[9px] font-bold text-cyan-300 sm:inline-flex">
-                  <Flame className="h-2.5 w-2.5" /> Viral
+                <span className="hidden shrink-0 items-center gap-0.5 rounded-full bg-white/[0.07] px-1.5 py-0.5 text-[9px] font-bold text-zinc-200 sm:inline-flex">
+                  <Flame className="h-2.5 w-2.5 text-amber-400" /> Viral
                 </span>
               )}
 

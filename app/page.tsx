@@ -3,10 +3,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
-  AudioLines, BookOpen, Cake, Car, Check, ChevronLeft, ChevronRight, CloudRain,
+  BookOpen, Cake, Car, Check, ChevronLeft, ChevronRight, CloudRain,
   Compass, Disc3, Dumbbell, Flame, GraduationCap, Headphones, Heart, HeartHandshake, Lock,
   Moon, Music2, Pause, Play, Radio, Repeat, RotateCcw, Shuffle, SkipBack, SkipForward, Sparkles,
-  Sun, TrendingUp, User, Volume2, VolumeX, Wind, Zap, PartyPopper, ListMusic, Library,
+  Sun, User, Volume2, VolumeX, Wind, Zap, PartyPopper, ListMusic, Library, SlidersHorizontal,
 } from "lucide-react";
 import {
   ALL_SONGS, CATALOG_SIZE, LANGUAGES, MOODS, OCCASION_PRESETS, artworkFor, energyLabel,
@@ -32,9 +32,24 @@ const DEFAULT_OPTS: FilterOpts = {
   languages: ["Hindi", "Nepali", "English"], moods: ["dj", "romantic", "party"],
   energy: 82, viralOnly: false,
 };
-const FADE_SECS = 3;
+const QUEUE_CAP = 300;
+/** Blend length = 8 counts (2 bars), clamped to a musical 2–4.5s window. */
+const blendSecsFor = (bpm: number) => Math.min(4.5, Math.max(2, (8 * 60) / (bpm || 118)));
 
 type Tab = "discover" | "mashups" | "library";
+
+interface EqValues { bass: number; mid: number; treble: number }
+const EQ_PRESETS: Record<string, EqValues> = {
+  Balanced: { bass: 0, mid: 0, treble: 0 },
+  "Bass Boost": { bass: 6, mid: 0, treble: 3 },
+  Vocal: { bass: -2, mid: 5, treble: 2 },
+  Party: { bass: 5, mid: 1, treble: 5 },
+  Night: { bass: -3, mid: 0, treble: -4 },
+};
+
+const fill = (pct: number) => ({
+  background: `linear-gradient(90deg, #e4e4e7 ${pct}%, #27272a ${pct}%)`,
+});
 
 export default function Home() {
   const [step, setStep] = useState(1);
@@ -47,9 +62,11 @@ export default function Home() {
   const [crossfade, setCrossfade] = useState(true);
   const [repeat, setRepeat] = useState(false);
   const [shuffleOn, setShuffleOn] = useState(true);
+  const [eqPreset, setEqPreset] = useState("Balanced");
+  const [eq, setEq] = useState<EqValues>(EQ_PRESETS.Balanced);
 
   const [queue, setQueue] = useState<Song[]>(() =>
-    [...filterSongs(DEFAULT_OPTS)].sort((a, b) => b.viralScore - a.viralScore));
+    [...filterSongs(DEFAULT_OPTS)].sort((a, b) => b.viralScore - a.viralScore).slice(0, QUEUE_CAP));
   const [currentIndex, setCurrentIndex] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [launched, setLaunched] = useState(false);
@@ -65,6 +82,8 @@ export default function Home() {
   const transitioningRef = useRef(false);
   const flashRef = useRef<number | null>(null);
   const errSkipRef = useRef(0);
+  const prevBarRef = useRef(-1);
+  const lastSongIdRef = useRef<string | null>(null);
 
   const currentSong: Song = queue[currentIndex] ?? ALL_SONGS[0];
   const effClip = Math.min(liveDuration && liveDuration > 0 ? liveDuration : currentSong.previewSec || 30, clipSecs);
@@ -73,10 +92,6 @@ export default function Home() {
   const filteredCount = useMemo(
     () => filterSongs({ languages, moods, energy, viralOnly }).length,
     [languages, moods, energy, viralOnly],
-  );
-  const ticker = useMemo(
-    () => [...ALL_SONGS].sort((a, b) => b.viralScore - a.viralScore).slice(0, 14),
-    [],
   );
 
   const flash = useCallback((msg: string) => {
@@ -88,10 +103,9 @@ export default function Home() {
   const toggleInList = <T,>(list: T[], item: T) =>
     list.includes(item) ? list.filter((x) => x !== item) : [...list, item];
 
-  // ── Refs for timers / keyboard / engine callbacks ─────────────────────────
   const nextRef = useRef<(auto?: boolean) => void>(() => {});
-  const playStateRef = useRef({ playing, clipSecs, crossfade });
-  playStateRef.current = { playing, clipSecs, crossfade };
+  const playStateRef = useRef({ playing, clipSecs, crossfade, bpm: currentSong.bpm });
+  playStateRef.current = { playing, clipSecs, crossfade, bpm: currentSong.bpm };
   const flashFnRef = useRef(flash); flashFnRef.current = flash;
 
   const djCallbacks = useMemo(() => ({
@@ -105,13 +119,16 @@ export default function Home() {
     },
   }), []);
 
-  const ensureEngine = useCallback(() => {
-    dj.init(djCallbacks);
-  }, [djCallbacks]);
-
+  const ensureEngine = useCallback(() => { dj.init(djCallbacks); }, [djCallbacks]);
   const syncDeck = useCallback(() => setActiveDeckUi(dj.activeDeck), []);
 
-  // ── Playback core (two-deck preview DJ) ────────────────────────────────────
+  const pushEQ = useCallback((next: EqValues, preset?: string) => {
+    setEq(next);
+    if (preset) setEqPreset(preset); else setEqPreset("Custom");
+    dj.setEQ(next.bass, next.mid, next.treble);
+  }, []);
+
+  // ── Playback core (beat-matched preview DJ) ───────────────────────────────
   const startAt = useCallback((index: number, list: Song[], useCrossfade: boolean) => {
     const song = list[index];
     if (!song) return;
@@ -119,7 +136,7 @@ export default function Home() {
     setLaunched(true); setPlaying(true);
     if (useCrossfade && crossfade) {
       setIsBlending(true);
-      dj.crossfadeTo(song, FADE_SECS, () => {
+      dj.crossfadeTo(song, blendSecsFor(currentSong.bpm), () => {
         setCurrentIndex(index); setCurrentTime(0); setLiveDuration(null);
         setIsBlending(false); syncDeck();
         transitioningRef.current = false;
@@ -130,7 +147,8 @@ export default function Home() {
       setCurrentIndex(index); setCurrentTime(0); setLiveDuration(null);
       transitioningRef.current = false;
     }
-  }, [crossfade, ensureEngine, syncDeck]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [crossfade, ensureEngine, syncDeck, currentSong.bpm]);
 
   const launchMix = useCallback((overrides?: Partial<FilterOpts>) => {
     const opts: FilterOpts = {
@@ -140,18 +158,19 @@ export default function Home() {
       viralOnly: overrides?.viralOnly ?? viralOnly,
     };
     const pool = filterSongs(opts);
-    const next = shuffleOn ? fisherYates(pool) : [...pool].sort((a, b) => b.viralScore - a.viralScore);
+    const ordered = shuffleOn ? fisherYates(pool) : [...pool].sort((a, b) => b.viralScore - a.viralScore);
+    const next = ordered.slice(0, QUEUE_CAP);
     if (!next.length) { flash("No songs match — widen your filters and try again."); return; }
     ensureEngine();
     dj.setVolume(volume / 100);
     setQueue(next); setCurrentIndex(0); setCurrentTime(0); setLiveDuration(null);
     setLaunched(true); setPlaying(true);
     dj.play(next[0]); syncDeck();
-    flash(`DJ live — ${next.length} real songs, ${clipSecs}s main-hook clips, crossfading like a club set.`);
+    flash(`DJ live — ${next.length}-track mix from ${filteredCount} matches. Beat-matched blends, no ads.`);
     if (typeof window !== "undefined" && window.innerWidth < 1024) {
       document.getElementById("player")?.scrollIntoView({ behavior: "smooth", block: "start" });
     }
-  }, [languages, moods, energy, viralOnly, volume, shuffleOn, clipSecs, flash, ensureEngine, syncDeck]);
+  }, [languages, moods, energy, viralOnly, volume, shuffleOn, filteredCount, flash, ensureEngine, syncDeck]);
 
   const togglePlay = useCallback(() => {
     if (!launched) { launchMix(); return; }
@@ -184,17 +203,17 @@ export default function Home() {
 
   const reshuffleQueue = useCallback(() => {
     const base = tab === "library" && liked.size ? ALL_SONGS.filter((s) => liked.has(s.id)) : filterSongs({ languages, moods, energy, viralOnly });
-    const next = fisherYates(base);
+    const next = fisherYates(base).slice(0, QUEUE_CAP);
     if (!next.length) { flash("Nothing to reshuffle yet — pick a language first."); return; }
     setQueue(next); setCurrentIndex(0); setCurrentTime(0); setLiveDuration(null);
     if (launched && playing) {
       transitioningRef.current = true; setIsBlending(true);
-      dj.crossfadeTo(next[0], crossfade ? FADE_SECS : 0.5, () => {
+      dj.crossfadeTo(next[0], crossfade ? blendSecsFor(currentSong.bpm) : 0.5, () => {
         setCurrentIndex(0); setIsBlending(false); syncDeck(); transitioningRef.current = false;
       });
     }
     flash(`Queue reshuffled — ${next.length} real songs in a fresh order.`);
-  }, [languages, moods, energy, viralOnly, launched, playing, tab, liked, flash, crossfade, syncDeck]);
+  }, [languages, moods, energy, viralOnly, launched, playing, tab, liked, flash, crossfade, syncDeck, currentSong.bpm]);
 
   const playFromQueue = (index: number) => {
     const song = queue[index]; if (!song) return;
@@ -229,16 +248,17 @@ export default function Home() {
       flash(t === "library" ? "Your Library is empty — tap the heart on any song to save it here." : "No DJ-ready songs match those filters yet.");
       return;
     }
-    setQueue(list); setCurrentIndex(0); setCurrentTime(0); setLiveDuration(null);
+    setQueue(list.slice(0, QUEUE_CAP)); setCurrentIndex(0); setCurrentTime(0); setLiveDuration(null);
     if (launched && playing) {
       transitioningRef.current = true; setIsBlending(true);
-      dj.crossfadeTo(list[0], crossfade ? FADE_SECS : 0.5, () => {
+      dj.crossfadeTo(list[0], crossfade ? blendSecsFor(currentSong.bpm) : 0.5, () => {
         setIsBlending(false); syncDeck(); transitioningRef.current = false;
       });
     }
   };
 
-  // Poll the live deck clock; auto-blend into the next hook before this one ends.
+  // Poll the live deck clock. Blends are quantised to bar lines: the mix
+  // starts on a downbeat (every 4 beats) so transitions land musically.
   useEffect(() => {
     if (!playing) return;
     const iv = window.setInterval(() => {
@@ -247,16 +267,32 @@ export default function Home() {
       setCurrentTime(times.current);
       setLiveDuration(times.duration);
       const s = playStateRef.current;
-      if (s.crossfade && !dj.crossfading && !transitioningRef.current) {
-        const clipEnd = Math.min(times.duration || 30, s.clipSecs);
-        const remaining = clipEnd - times.current;
-        if (remaining <= FADE_SECS + 0.15 && remaining > 0) nextRef.current(true);
+      if (!(s.crossfade && !dj.crossfading && !transitioningRef.current)) return;
+      const bpm = s.bpm || 118;
+      const clipEnd = Math.min(times.duration || 30, s.clipSecs);
+      const remaining = clipEnd - times.current;
+      const blend = blendSecsFor(bpm);
+      const beats = times.current * (bpm / 60);
+      const bar = Math.floor(beats / 4);
+      let trigger = false;
+      if (bar > prevBarRef.current) {
+        prevBarRef.current = bar;
+        // just crossed a downbeat — blend now if the hook ends within this bar + blend window
+        if (remaining <= blend + (4 * 60) / bpm + 0.2) trigger = true;
       }
-    }, 200);
+      if (!trigger && remaining <= blend) trigger = true; // safety net
+      if (trigger) nextRef.current(true);
+    }, 150);
     return () => window.clearInterval(iv);
   }, [playing]);
 
-  // ── Keyboard shortcuts ────────────────────────────────────────────────────
+  useEffect(() => {
+    if (currentSong.id !== lastSongIdRef.current) {
+      lastSongIdRef.current = currentSong.id;
+      prevBarRef.current = -1;
+    }
+  }, [currentSong.id]);
+
   const toggleRef = useRef(togglePlay); toggleRef.current = togglePlay;
   const prevRef = useRef(prevTrack); prevRef.current = prevTrack;
   useEffect(() => {
@@ -281,83 +317,68 @@ export default function Home() {
     { n: 1, label: "Languages" }, { n: 2, label: "Mood / Occasion" }, { n: 3, label: "Energy & Launch" },
   ];
 
-  return (
-    <div className="relative min-h-screen overflow-x-hidden bg-[#0B0D14] text-white">
-      <div className="bg-blueprint pointer-events-none absolute inset-0" />
-      <div className="pointer-events-none absolute -top-32 left-1/4 h-96 w-96 rounded-full bg-cyan-500/15 blur-[120px]" />
-      <div className="pointer-events-none absolute right-0 top-40 h-96 w-96 rounded-full bg-violet-600/15 blur-[120px]" />
+  const cardCls = "rounded-2xl border border-white/[0.08] bg-[#131518]";
+  const chipOn = "border-zinc-300 bg-white/[0.07] text-zinc-50";
+  const chipOff = "border-white/[0.09] bg-white/[0.02] text-zinc-400 hover:border-white/20 hover:text-zinc-200";
 
-      <header className="sticky top-0 z-40 border-b border-white/[0.07] bg-[#0B0D14]/80 backdrop-blur-xl">
+  return (
+    <div className="min-h-screen bg-[#0b0d10] text-zinc-50">
+      <header className="sticky top-0 z-40 border-b border-white/[0.07] bg-[#0b0d10]/90 backdrop-blur">
         <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-400 to-violet-500 shadow-glow">
-              <Disc3 className="h-5 w-5 text-white" />
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/12 bg-white/[0.06]">
+              <Disc3 className={`h-[18px] w-[18px] text-zinc-100 ${playing ? "animate-[spin_5s_linear_infinite]" : ""}`} />
             </div>
             <div className="leading-none">
-              <p className="text-[17px] font-black tracking-wide">MASHUP<span className="bg-gradient-to-r from-cyan-300 to-violet-400 bg-clip-text text-transparent">VAULT</span></p>
-              <p className="mt-0.5 text-[9px] font-semibold uppercase tracking-[0.28em] text-slate-500">DJ Hook Radio · No Ads</p>
+              <p className="text-[15px] font-bold tracking-wide">MashupVault</p>
+              <p className="mt-1 text-[9px] font-medium uppercase tracking-[0.24em] text-zinc-500">DJ hook radio · no ads</p>
             </div>
           </div>
 
-          <nav className="hidden items-center gap-1 rounded-full border border-white/10 bg-white/[0.04] p-1 md:flex">
+          <nav className="hidden items-center gap-1 rounded-full border border-white/[0.08] bg-white/[0.03] p-1 md:flex">
             {([
               [<Compass key="i" className="h-3.5 w-3.5" />, "Discover", "discover"],
               [<Music2 key="i" className="h-3.5 w-3.5" />, "Mashups", "mashups"],
               [<Library key="i" className="h-3.5 w-3.5" />, `Library${liked.size ? ` (${liked.size})` : ""}`, "library"],
             ] as [React.ReactNode, string, Tab][]).map(([, label, id]) => (
               <button key={id} onClick={() => switchTab(id)}
-                className={`flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${tab === id ? "bg-white/12 text-white shadow" : "text-slate-400 hover:text-white"}`}>
+                className={`flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition ${tab === id ? "bg-white/[0.1] text-white" : "text-zinc-400 hover:text-zinc-100"}`}>
                 {label}
               </button>
             ))}
           </nav>
 
-          <div className="flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.05] px-3 py-1.5">
-            <Lock className="h-4 w-4 text-emerald-300" />
+          <div className="flex items-center gap-2 rounded-lg border border-white/[0.08] bg-white/[0.03] px-3 py-1.5">
+            <Lock className="h-3.5 w-3.5 text-zinc-400" />
             <div className="leading-tight">
-              <p className="text-[11px] font-bold text-slate-100">No Login Needed</p>
-              <p className="text-[9px] text-slate-500">Guest Mode</p>
+              <p className="text-[11px] font-semibold text-zinc-200">No login needed</p>
+              <p className="text-[9px] text-zinc-500">Guest mode</p>
             </div>
           </div>
         </div>
         <div className="flex gap-1 px-4 pb-2 md:hidden">
           {(["discover", "mashups", "library"] as Tab[]).map((t) => (
-            <button key={t} onClick={() => switchTab(t)} className={`flex-1 rounded-lg py-1.5 text-[11px] font-semibold capitalize ${tab === t ? "bg-white/12 text-white" : "text-slate-400 bg-white/[0.04]"}`}>{t}</button>
+            <button key={t} onClick={() => switchTab(t)} className={`flex-1 rounded-lg py-1.5 text-[11px] font-semibold capitalize ${tab === t ? "bg-white/[0.1] text-white" : "text-zinc-400 bg-white/[0.03]"}`}>{t}</button>
           ))}
         </div>
       </header>
-
-      {/* trending ticker */}
-      <div className="relative overflow-hidden border-b border-white/[0.06] bg-black/40 py-1.5">
-        <div className="flex w-max animate-[mv-marquee_38s_linear_infinite] gap-0 whitespace-nowrap">
-          {[0, 1].map((copy) => (
-            <span key={copy} aria-hidden={copy === 1} className="flex items-center">
-              {ticker.map((s) => (
-                <span key={`${copy}-${s.id}`} className="mx-4 flex items-center gap-1.5 text-[11px] font-bold tracking-wide text-slate-300">
-                  <Flame className="h-3 w-3 text-amber-400" /> {s.title} <span className="font-medium text-slate-500">· {s.artists.split(/[,&·]/)[0].trim()}</span>
-                </span>
-              ))}
-            </span>
-          ))}
-        </div>
-      </div>
 
       <AnimatePresence>
         {notice && (
           <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
             className="fixed left-1/2 top-[74px] z-50 w-[92vw] max-w-xl -translate-x-1/2 text-center">
-            <p className="glow-anim rounded-full border border-cyan-400/40 bg-[#101623]/95 px-4 py-2 text-xs font-semibold text-cyan-100 shadow-glow backdrop-blur">{notice}</p>
+            <p className="rounded-full border border-white/15 bg-[#17191d]/95 px-4 py-2 text-xs font-medium text-zinc-100 shadow-xl backdrop-blur">{notice}</p>
           </motion.div>
         )}
       </AnimatePresence>
 
-      <main className="relative mx-auto grid max-w-[1440px] gap-5 px-4 py-5 sm:px-6 lg:grid-cols-2 lg:py-7">
+      <main className="mx-auto grid max-w-[1440px] gap-5 px-4 py-5 sm:px-6 lg:grid-cols-2 lg:py-7">
 
-        {/* ═══ LEFT · WIZARD ═══════════════════════════════════════════════ */}
+        {/* ═══ LEFT · MIX BUILDER ════════════════════════════════════════ */}
         <section className="space-y-4">
           <div>
-            <p className="mb-2 flex items-center gap-1.5 text-[11px] font-bold tracking-[0.2em] text-slate-400">
-              <Zap className="h-3.5 w-3.5 text-amber-300" /> ONE-TAP OCCASION DJ SETS — MARRIAGE, PARTY & MORE
+            <p className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.18em] text-zinc-500">
+              <Zap className="h-3.5 w-3.5 text-zinc-400" /> Occasion DJ sets
             </p>
             <div className="mv-scroll flex gap-2 overflow-x-auto pb-1">
               {OCCASION_PRESETS.map((p) => {
@@ -365,35 +386,34 @@ export default function Home() {
                 const active = launched && moods.join() === p.moods.join();
                 return (
                   <button key={p.id} onClick={() => applyPreset(p)}
-                    className={`group w-[132px] shrink-0 rounded-2xl border p-3 text-left backdrop-blur-md transition hover:-translate-y-0.5 hover:border-cyan-400/50 ${
-                      active ? "border-cyan-400/60 bg-cyan-400/10 shadow-glow" : "border-white/10 bg-white/[0.04]"}`}>
-                    <Icon className="h-5 w-5 text-cyan-300" />
-                    <p className="mt-2 text-xs font-bold leading-tight text-white">{p.label}</p>
-                    <p className="mt-0.5 text-[10px] leading-tight text-slate-400">{p.sub}</p>
-                    <p className="mt-2 flex items-center gap-1 text-[10px] font-bold text-cyan-300"><Play className="h-3 w-3 fill-cyan-300" /> Launch mix</p>
+                    className={`w-[138px] shrink-0 rounded-xl border p-3 text-left transition ${active ? chipOn : `${cardCls} hover:border-white/20`}`}>
+                    <Icon className="h-5 w-5 text-zinc-300" />
+                    <p className="mt-2 text-xs font-semibold leading-tight text-zinc-100">{p.label}</p>
+                    <p className="mt-0.5 text-[10px] leading-tight text-zinc-500">{p.sub}</p>
+                    <p className="mt-2.5 flex items-center gap-1 text-[10px] font-semibold text-zinc-300"><Play className="h-3 w-3 fill-zinc-300" /> Launch mix</p>
                   </button>
                 );
               })}
             </div>
           </div>
 
-          <div className="rounded-3xl border border-white/10 bg-white/[0.04] p-5 backdrop-blur-md sm:p-6">
+          <div className={`${cardCls} p-5 sm:p-6`}>
             <div className="mb-6">
               <div className="flex items-center justify-between">
                 {stepMeta.map((s, i) => (
                   <button key={s.n} onClick={() => s.n < step && setStep(s.n)} disabled={s.n > step}
                     className={`flex items-center gap-2 text-left ${s.n > step ? "cursor-default opacity-40" : ""}`}>
-                    <span className={`flex h-7 w-7 items-center justify-center rounded-full border text-[11px] font-black transition ${
-                      step > s.n ? "border-cyan-400 bg-cyan-400 text-black" : step === s.n ? "border-cyan-300 bg-cyan-400/15 text-cyan-200 shadow-glow" : "border-white/20 bg-white/5 text-slate-400"}`}>
-                      {step > s.n ? <Check className="h-3.5 w-3.5" /> : s.n}
+                    <span className={`flex h-6 w-6 items-center justify-center rounded-full border text-[10px] font-bold transition ${
+                      step > s.n ? "border-white bg-white text-black" : step === s.n ? "border-zinc-300 bg-white/[0.08] text-zinc-100" : "border-white/15 bg-white/[0.03] text-zinc-500"}`}>
+                      {step > s.n ? <Check className="h-3 w-3" /> : s.n}
                     </span>
-                    <span className={`hidden text-xs font-bold sm:block ${step === s.n ? "text-white" : "text-slate-400"}`}>{s.label}</span>
-                    {i < 2 && <span className={`mx-2 h-px w-6 sm:w-10 ${step > s.n ? "bg-cyan-400" : "bg-white/15"}`} />}
+                    <span className={`hidden text-xs font-semibold sm:block ${step === s.n ? "text-zinc-50" : "text-zinc-500"}`}>{s.label}</span>
+                    {i < 2 && <span className={`mx-2 h-px w-6 sm:w-10 ${step > s.n ? "bg-zinc-300" : "bg-white/10"}`} />}
                   </button>
                 ))}
               </div>
-              <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-white/[0.07]">
-                <motion.div className="h-full rounded-full bg-gradient-to-r from-cyan-400 to-violet-500"
+              <div className="mt-3 h-1 overflow-hidden rounded-full bg-white/[0.07]">
+                <motion.div className="h-full rounded-full bg-zinc-200"
                   animate={{ width: `${step * 33.33}%` }} transition={{ type: "spring", stiffness: 90, damping: 20 }} />
               </div>
             </div>
@@ -403,12 +423,12 @@ export default function Home() {
                 <motion.div key="s1" initial={{ opacity: 0, x: 24 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -24 }} transition={{ duration: 0.28 }}>
                   <div className="flex items-start justify-between gap-3">
                     <div>
-                      <h2 className="text-sm font-black tracking-wide text-slate-100">01 / CHOOSE LANGUAGES</h2>
-                      <p className="mt-1 text-xs text-slate-400">Multi-select — pick one, two, all three headliners, or dig deeper.</p>
+                      <h2 className="text-sm font-bold text-zinc-100">01 · Languages</h2>
+                      <p className="mt-1 text-xs text-zinc-500">Select one or more. Hindi, Nepali and English are the headliners.</p>
                     </div>
                     <button onClick={() => setLanguages(LANGUAGES.map((l) => l.name))}
-                      className="shrink-0 rounded-full border border-cyan-400/40 bg-cyan-400/10 px-3 py-1.5 text-[11px] font-bold text-cyan-200 transition hover:bg-cyan-400/20">
-                      Select All
+                      className="shrink-0 rounded-full border border-white/15 bg-white/[0.04] px-3 py-1.5 text-[11px] font-semibold text-zinc-200 transition hover:bg-white/[0.09]">
+                      Select all
                     </button>
                   </div>
 
@@ -418,110 +438,108 @@ export default function Home() {
                       const primary = ["Hindi", "Nepali", "English"].includes(l.name);
                       return (
                         <button key={l.name} onClick={() => setLanguages((p) => toggleInList(p, l.name))}
-                          className={`flex items-center gap-2.5 rounded-2xl border px-3 py-3 text-left transition ${
-                            on ? "border-cyan-400/70 bg-cyan-400/[0.1] shadow-glow" : "border-white/10 bg-white/[0.035] hover:border-white/25"}`}>
-                          <span className={`flex h-8 w-9 shrink-0 items-center justify-center rounded-lg text-[11px] font-black ${on ? "bg-gradient-to-br from-cyan-400 to-violet-500 text-white" : "bg-white/[0.07] text-slate-300"}`}>{l.code}</span>
+                          className={`flex items-center gap-2.5 rounded-xl border px-3 py-3 text-left transition ${on ? chipOn : chipOff}`}>
+                          <span className={`flex h-8 w-9 shrink-0 items-center justify-center rounded-lg text-[11px] font-bold ${on ? "bg-white text-black" : "bg-white/[0.07] text-zinc-300"}`}>{l.code}</span>
                           <span className="min-w-0 flex-1">
-                            <span className="flex items-center gap-1.5 text-[13px] font-bold text-white">{l.name}
-                              {primary && <span className="rounded bg-amber-400/20 px-1 text-[8px] font-black text-amber-300">HOT</span>}
+                            <span className="flex items-center gap-1.5 text-[13px] font-semibold text-zinc-100">{l.name}
+                              {primary && <span className="rounded bg-white/[0.1] px-1 text-[8px] font-bold tracking-wide text-zinc-300">POPULAR</span>}
                             </span>
-                            <span className="block truncate text-[10px] text-slate-400">{l.native} · {ALL_SONGS.filter((s) => s.language === l.name).length} songs</span>
+                            <span className="block truncate text-[10px] text-zinc-500">{l.native} · {ALL_SONGS.filter((s) => s.language === l.name).length} songs</span>
                           </span>
-                          {on && <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-cyan-400"><Check className="h-3 w-3 text-black" /></span>}
+                          {on && <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-white"><Check className="h-3 w-3 text-black" /></span>}
                         </button>
                       );
                     })}
                   </div>
 
-                  <p className="mt-4 text-xs text-slate-400">
-                    <span className="font-bold text-cyan-300">{filteredCount} real songs</span> match your vibe so far.
+                  <p className="mt-4 text-xs text-zinc-500">
+                    <span className="font-semibold text-zinc-200">{filteredCount} songs</span> match your selection so far.
                   </p>
                   <button disabled={!languages.length} onClick={() => setStep(2)}
-                    className="glow-anim mt-3 flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-cyan-400 to-violet-500 py-3.5 text-sm font-black tracking-wide text-white transition enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none">
-                    Next <ChevronRight className="h-4 w-4" />
+                    className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-white py-3 text-sm font-semibold text-black transition hover:bg-zinc-200 disabled:cursor-not-allowed disabled:opacity-40">
+                    Continue <ChevronRight className="h-4 w-4" />
                   </button>
-                  {!languages.length && <p className="mt-2 text-center text-[11px] text-amber-300">Select at least one language to continue.</p>}
+                  {!languages.length && <p className="mt-2 text-center text-[11px] text-zinc-400">Select at least one language to continue.</p>}
                 </motion.div>
               )}
 
               {step === 2 && (
                 <motion.div key="s2" initial={{ opacity: 0, x: 24 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -24 }} transition={{ duration: 0.28 }}>
-                  <h2 className="text-sm font-black tracking-wide text-slate-100">02 / SET THE MOOD — OR THE OCCASION</h2>
-                  <p className="mt-1 text-xs text-slate-400">Multi-select. Wedding, birthday, late-night drive — the DJ reshapes the queue around it.</p>
+                  <h2 className="text-sm font-bold text-zinc-100">02 · Mood & occasion</h2>
+                  <p className="mt-1 text-xs text-zinc-500">Select one or more. The DJ rebuilds the queue and transitions around them.</p>
                   <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
                     {MOODS.map((m) => {
                       const Icon = MOOD_ICONS[m.id];
                       const on = moods.includes(m.id);
                       return (
                         <button key={m.id} onClick={() => setMoods((p) => toggleInList(p, m.id))}
-                          className={`rounded-2xl border p-3 text-left transition ${
-                            on ? "border-violet-400/70 bg-violet-500/[0.12] shadow-glowViolet" : "border-white/10 bg-white/[0.035] hover:border-white/25"}`}>
-                          <Icon className={`h-5 w-5 ${on ? "text-violet-300" : "text-slate-300"}`} />
-                          <p className="mt-2 text-xs font-bold leading-tight text-white">{m.label}</p>
-                          <p className="mt-0.5 text-[10px] leading-tight text-slate-400">{m.sub}</p>
-                          {on && <span className="mt-2 inline-flex items-center gap-1 text-[9px] font-black text-cyan-300"><Check className="h-3 w-3" /> IN MIX</span>}
+                          className={`rounded-xl border p-3 text-left transition ${on ? chipOn : chipOff}`}>
+                          <Icon className={`h-5 w-5 ${on ? "text-zinc-100" : "text-zinc-400"}`} />
+                          <p className="mt-2 text-xs font-semibold leading-tight text-zinc-100">{m.label}</p>
+                          <p className="mt-0.5 text-[10px] leading-tight text-zinc-500">{m.sub}</p>
+                          {on && <span className="mt-2 inline-flex items-center gap-1 text-[9px] font-bold tracking-wide text-zinc-300"><Check className="h-3 w-3" /> IN MIX</span>}
                         </button>
                       );
                     })}
                   </div>
                   <div className="mt-5 flex gap-2.5">
-                    <button onClick={() => setStep(1)} className="flex items-center gap-1 rounded-2xl border border-white/15 bg-white/[0.05] px-4 py-3 text-xs font-bold text-slate-200 transition hover:bg-white/10">
+                    <button onClick={() => setStep(1)} className="flex items-center gap-1 rounded-xl border border-white/12 bg-white/[0.04] px-4 py-3 text-xs font-semibold text-zinc-200 transition hover:bg-white/[0.09]">
                       <ChevronLeft className="h-4 w-4" /> Back
                     </button>
-                    <button onClick={() => setStep(3)} className="glow-anim flex flex-1 items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-cyan-400 to-violet-500 py-3 text-sm font-black text-white transition hover:brightness-110">
-                      Next <ChevronRight className="h-4 w-4" />
+                    <button onClick={() => setStep(3)} className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-white py-3 text-sm font-semibold text-black transition hover:bg-zinc-200">
+                      Continue <ChevronRight className="h-4 w-4" />
                     </button>
                   </div>
-                  {!moods.length && <p className="mt-2 text-center text-[11px] text-slate-500">No mood picked = every mood is fair game for the DJ.</p>}
+                  {!moods.length && <p className="mt-2 text-center text-[11px] text-zinc-500">No mood selected — the DJ will use the full library.</p>}
                 </motion.div>
               )}
 
               {step === 3 && (
                 <motion.div key="s3" initial={{ opacity: 0, x: 24 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -24 }} transition={{ duration: 0.28 }}>
-                  <h2 className="text-sm font-black tracking-wide text-slate-100">03 / ENERGY & TEMPO LEVEL</h2>
-                  <p className="mt-1 text-xs text-slate-400">Slide from candle-light slow to bass-boosted fast.</p>
+                  <h2 className="text-sm font-bold text-zinc-100">03 · Energy</h2>
+                  <p className="mt-1 text-xs text-zinc-500">Calm hooks at the low end, high-energy transitions at the top.</p>
 
                   <div className="mt-5 flex items-end justify-between">
-                    <span className="text-xs font-semibold text-slate-400">Low<span className="block text-[10px] text-slate-500">Chill / Slow</span></span>
-                    <span className="rounded-full border border-white/15 bg-black/40 px-3 py-1 text-xs font-bold text-cyan-200">{energy}% · {energyLabel(energy).split("·")[1]?.trim() ?? ""}</span>
-                    <span className="text-right text-xs font-semibold text-slate-400">High<span className="block text-[10px] text-slate-500">Bass-Boosted</span></span>
+                    <span className="text-xs font-medium text-zinc-400">Low<span className="block text-[10px] text-zinc-600">Chill / slow</span></span>
+                    <span className="rounded-full border border-white/12 bg-white/[0.04] px-3 py-1 text-xs font-semibold text-zinc-100">{energy}% · {energyLabel(energy).split("·")[1]?.trim() ?? ""}</span>
+                    <span className="text-right text-xs font-medium text-zinc-400">High<span className="block text-[10px] text-zinc-600">Bass-boosted</span></span>
                   </div>
-                  <input type="range" min={0} max={100} value={energy} onChange={(e) => setEnergy(+e.target.value)}
+                  <input type="range" min={0} max={100} value={energy} style={fill(energy)} onChange={(e) => setEnergy(+e.target.value)}
                     className="mv-range mt-3 w-full" aria-label="Energy level" />
                   <div className="mt-3 grid grid-cols-3 gap-2">
                     {([["Low", 22], ["Medium", 55], ["High", 88]] as [string, number][]).map(([label, v]) => (
                       <button key={label} onClick={() => setEnergy(v)}
-                        className={`rounded-xl border py-2 text-xs font-bold transition ${Math.abs(energy - v) < 8 ? "border-cyan-400/70 bg-cyan-400/15 text-cyan-100" : "border-white/10 bg-white/[0.04] text-slate-300 hover:border-white/25"}`}>
+                        className={`rounded-lg border py-2 text-xs font-semibold transition ${Math.abs(energy - v) < 8 ? "border-zinc-300 bg-white/[0.08] text-zinc-50" : "border-white/[0.09] bg-white/[0.02] text-zinc-400 hover:border-white/20"}`}>
                         {label}
                       </button>
                     ))}
                   </div>
-                  <p className="mt-2 text-center text-[11px] text-slate-400">{energyLabel(energy)}</p>
+                  <p className="mt-2 text-center text-[11px] text-zinc-500">{energyLabel(energy)}</p>
 
-                  <button onClick={() => setViralOnly((v) => !v)} className="mt-5 flex w-full items-center justify-between rounded-2xl border border-white/10 bg-white/[0.04] px-4 py-3 text-left transition hover:border-white/25">
+                  <button onClick={() => setViralOnly((v) => !v)} className="mt-5 flex w-full items-center justify-between rounded-xl border border-white/[0.09] bg-white/[0.02] px-4 py-3 text-left transition hover:border-white/20">
                     <span>
-                      <span className="flex items-center gap-1.5 text-xs font-bold text-white"><Flame className="h-3.5 w-3.5 text-amber-300" /> Viral Hits Only</span>
-                      <span className="mt-0.5 block text-[10px] text-slate-400">{viralOnly ? "Only the biggest trending songs right now" : `All ${CATALOG_SIZE} real viral songs unlocked`}</span>
+                      <span className="flex items-center gap-1.5 text-xs font-semibold text-zinc-100"><Flame className="h-3.5 w-3.5 text-zinc-400" /> Viral hits only</span>
+                      <span className="mt-0.5 block text-[10px] text-zinc-500">{viralOnly ? "Only the biggest trending songs" : `All ${CATALOG_SIZE.toLocaleString()} real songs unlocked`}</span>
                     </span>
-                    <span className={`relative h-6 w-11 shrink-0 rounded-full transition ${viralOnly ? "bg-gradient-to-r from-cyan-400 to-violet-500" : "bg-white/15"}`}>
-                      <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all ${viralOnly ? "left-[22px]" : "left-0.5"}`} />
+                    <span className={`relative h-6 w-11 shrink-0 rounded-full transition ${viralOnly ? "bg-white" : "bg-white/15"}`}>
+                      <span className={`absolute top-0.5 h-5 w-5 rounded-full transition-all ${viralOnly ? "left-[22px] bg-zinc-900" : "left-0.5 bg-zinc-300"}`} />
                     </span>
                   </button>
 
                   <div className="mt-4 flex flex-wrap gap-1.5">
-                    {languages.map((l) => <span key={l} className="rounded-full bg-cyan-400/12 px-2.5 py-1 text-[10px] font-bold text-cyan-200">{l}</span>)}
-                    {moods.map((m) => <span key={m} className="rounded-full bg-violet-500/15 px-2.5 py-1 text-[10px] font-bold text-violet-200">{MOODS.find((x) => x.id === m)?.label}</span>)}
-                    <span className="rounded-full bg-white/[0.07] px-2.5 py-1 text-[10px] font-bold text-slate-200">{filteredCount} real songs match</span>
+                    {languages.map((l) => <span key={l} className="rounded-full bg-white/[0.06] px-2.5 py-1 text-[10px] font-semibold text-zinc-300">{l}</span>)}
+                    {moods.map((m) => <span key={m} className="rounded-full bg-white/[0.06] px-2.5 py-1 text-[10px] font-semibold text-zinc-300">{MOODS.find((x) => x.id === m)?.label}</span>)}
+                    <span className="rounded-full border border-white/12 px-2.5 py-1 text-[10px] font-semibold text-zinc-200">{filteredCount} songs match</span>
                   </div>
 
                   <div className="mt-5 flex gap-2.5">
-                    <button onClick={() => setStep(2)} className="flex items-center gap-1 rounded-2xl border border-white/15 bg-white/[0.05] px-4 py-3 text-xs font-bold text-slate-200 transition hover:bg-white/10">
+                    <button onClick={() => setStep(2)} className="flex items-center gap-1 rounded-xl border border-white/12 bg-white/[0.04] px-4 py-3 text-xs font-semibold text-zinc-200 transition hover:bg-white/[0.09]">
                       <ChevronLeft className="h-4 w-4" /> Back
                     </button>
                     <button onClick={() => launchMix()}
-                      className="glow-anim flex flex-1 flex-col items-center rounded-2xl bg-gradient-to-r from-cyan-400 via-sky-400 to-violet-500 py-3 text-white transition hover:brightness-110">
-                      <span className="flex items-center gap-2 text-sm font-black tracking-widest"><Shuffle className="h-4 w-4" /> SHUFFLE & LAUNCH MIX</span>
-                      <span className="mt-0.5 text-[10px] font-medium text-white/80">30s main-hook clips · DJ crossfade · no ads</span>
+                      className="flex flex-1 flex-col items-center rounded-xl bg-white py-3 text-black transition hover:bg-zinc-200">
+                      <span className="flex items-center gap-2 text-sm font-bold tracking-wide"><Shuffle className="h-4 w-4" /> Shuffle & launch mix</span>
+                      <span className="mt-0.5 text-[10px] font-medium text-zinc-600">30s main-hook clips · beat-matched blends · no ads</span>
                     </button>
                   </div>
                 </motion.div>
@@ -529,39 +547,37 @@ export default function Home() {
             </AnimatePresence>
           </div>
 
-          <div className="grid grid-cols-3 gap-2.5">
-            <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-3 text-center backdrop-blur-md">
-              <p className="text-sm font-black text-cyan-300">{CATALOG_SIZE} real songs</p>
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">8 languages</p>
-            </div>
-            <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-3 text-center backdrop-blur-md">
-              <p className="text-sm font-black text-violet-300">30s hooks</p>
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Main part only</p>
-            </div>
-            <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-3 text-center backdrop-blur-md">
-              <p className="text-sm font-black text-emerald-300">0 ads</p>
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">No video · no breaks</p>
-            </div>
+          <div className="grid grid-cols-3 gap-2.5 text-center">
+            {[
+              [`${CATALOG_SIZE.toLocaleString()} songs`, "8 languages"],
+              ["30s hooks", "Main part only"],
+              ["0 ads", "No video breaks"],
+            ].map(([big, small]) => (
+              <div key={big} className={`${cardCls} p-3`}>
+                <p className="text-sm font-bold text-zinc-100">{big}</p>
+                <p className="mt-0.5 text-[10px] font-medium uppercase tracking-wider text-zinc-500">{small}</p>
+              </div>
+            ))}
           </div>
-          <p className="px-1 text-[11px] leading-relaxed text-slate-500">
-            Every song plays its official ~30-second main-hook preview (Apple&nbsp;iTunes) — real audio of the
-            chorus, DJ-crossfaded with no ads and no video player. Full-song links to YouTube, TikTok sounds
-            and Apple Music sit under Now Playing. Shortcuts: <b className="text-slate-300">Space</b> play/pause · <b className="text-slate-300">← →</b> prev/next.
+          <p className="px-1 text-[11px] leading-relaxed text-zinc-600">
+            Every track plays its official ~30-second main-hook preview with beat-matched DJ transitions.
+            Full-song links to YouTube, TikTok sounds and Apple Music are under Now Playing.
+            Shortcuts: <b className="text-zinc-400">Space</b> play/pause · <b className="text-zinc-400">← →</b> prev/next hook.
           </p>
         </section>
 
-        {/* ═══ RIGHT · DJ BOOTH ════════════════════════════════════════════ */}
+        {/* ═══ RIGHT · PLAYER ════════════════════════════════════════════ */}
         <section id="player" className="scroll-mt-24 space-y-4">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-violet-400/40 bg-violet-500/15 px-3 py-1.5 text-[10px] font-black tracking-widest text-violet-200">
-              <Radio className="h-3.5 w-3.5 animate-pulse" /> LIVE DJ BOOTH · {CATALOG_SIZE} REAL SONGS
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-[10px] font-semibold tracking-widest text-zinc-200">
+              <Radio className="h-3.5 w-3.5 text-zinc-400" /> LIVE · {CATALOG_SIZE.toLocaleString()} REAL SONGS
             </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-[10px] font-semibold text-slate-300">
-              <TrendingUp className="h-3.5 w-3.5 text-cyan-300" /> {filteredCount} match your vibe
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-[10px] font-medium text-zinc-400">
+              {filteredCount} match your selection
             </span>
             <button onClick={() => setQueueOpen((v) => !v)}
-              className="ml-auto inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-[10px] font-bold text-slate-200 transition hover:bg-white/10">
-              <ListMusic className="h-3.5 w-3.5 text-cyan-300" /> {queueOpen ? "Hide Queue" : "Up-Next Queue"}
+              className="ml-auto inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-[10px] font-semibold text-zinc-200 transition hover:bg-white/[0.09]">
+              <ListMusic className="h-3.5 w-3.5 text-zinc-400" /> {queueOpen ? "Hide queue" : "Up-next queue"}
             </button>
           </div>
 
@@ -578,108 +594,143 @@ export default function Home() {
             )}
           </div>
 
-          {/* Deck / mixer card */}
-          <div className={`rounded-3xl border bg-white/[0.04] p-4 backdrop-blur-md transition-shadow sm:p-5 ${isBlending ? "border-cyan-400/50 shadow-glow" : "border-white/10"}`}>
-            {/* deck lights + countdown */}
+          {/* Deck / mixer */}
+          <div className={`${cardCls} p-4 transition-colors sm:p-5 ${isBlending ? "border-zinc-400/40" : ""}`}>
             <div className="mb-1 flex flex-wrap items-center gap-2">
               {[0, 1].map((d) => (
                 <span key={d}
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[10px] font-black tracking-widest transition ${
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[10px] font-bold tracking-widest transition ${
                     activeDeckUi === d
-                      ? `border-cyan-400/60 bg-cyan-400/15 text-cyan-200 ${isBlending ? "mv-deckblink" : ""}`
-                      : "border-white/10 bg-white/[0.03] text-slate-500"}`}>
-                  <span className={`h-1.5 w-1.5 rounded-full ${activeDeckUi === d ? "bg-cyan-300 shadow-[0_0_6px_#22d3ee]" : "bg-slate-600"}`} />
+                      ? `border-zinc-200 bg-white/[0.08] text-zinc-50 ${isBlending ? "mv-deckblink" : ""}`
+                      : "border-white/[0.08] bg-white/[0.02] text-zinc-500"}`}>
+                  <span className={`h-1.5 w-1.5 rounded-full ${activeDeckUi === d ? "bg-white" : "bg-zinc-600"}`} />
                   DECK {d === 0 ? "A" : "B"}
                 </span>
               ))}
-              <span className="ml-auto flex items-baseline gap-1.5 font-mono">
+              <span className="ml-auto flex items-baseline gap-2 font-mono">
                 {isBlending ? (
-                  <span className="mv-deckblink text-[11px] font-black tracking-widest text-cyan-300">♪ BLENDING…</span>
+                  <span className="mv-deckblink text-[11px] font-bold tracking-widest text-zinc-100">BLENDING…</span>
                 ) : (
                   <>
-                    <span className="text-[9px] font-bold tracking-widest text-slate-500">NEXT HOOK IN</span>
-                    <span className="text-lg font-black tabular-nums text-white">{formatTime(nextIn)}</span>
+                    <span className="text-[9px] font-semibold tracking-widest text-zinc-500">NEXT HOOK IN</span>
+                    <span className="text-lg font-bold tabular-nums text-zinc-50">{formatTime(nextIn)}</span>
                   </>
                 )}
               </span>
             </div>
 
             <Waveform key={currentSong.id} seed={currentSong.seed} progress={progress} playing={playing} onSeek={handleSeek} />
-            <div className="mt-1 flex items-center justify-between text-xs tabular-nums text-slate-300">
-              <span>{formatTime(currentTime)} <span className="text-slate-500">/ {formatTime(effClip)} hook</span></span>
-              <span className="text-slate-500">drag waveform to seek · full song {formatTime(currentSong.duration)}</span>
-              <span>-{formatTime(nextIn)} <span className="text-slate-500">to blend</span></span>
+            <div className="mt-1 flex items-center justify-between text-xs tabular-nums text-zinc-400">
+              <span>{formatTime(currentTime)} <span className="text-zinc-600">/ {formatTime(effClip)} hook</span></span>
+              <span className="hidden text-zinc-600 sm:block">drag to seek · full song {formatTime(currentSong.duration)}</span>
+              <span>-{formatTime(nextIn)} <span className="text-zinc-600">to blend</span></span>
             </div>
 
-            {/* transport */}
-            <div className="mt-4 flex items-center justify-center gap-3 sm:gap-5">
+            <div className="mt-4 flex items-center justify-center gap-3 sm:gap-4">
               <button onClick={() => setShuffleOn((v) => !v)} title="Shuffle mode"
-                className={`rounded-full p-2 transition ${shuffleOn ? "text-cyan-300" : "text-slate-500 hover:text-white"}`}>
+                className={`rounded-full p-2 transition ${shuffleOn ? "text-zinc-100" : "text-zinc-500 hover:text-zinc-200"}`}>
                 <Shuffle className="h-[18px] w-[18px]" />
               </button>
               <button onClick={() => { setCurrentTime(0); dj.seekTo(0); }} title="CUE — restart hook"
-                className="rounded-full border border-amber-400/40 bg-amber-400/10 px-2.5 py-1.5 font-mono text-[10px] font-black tracking-widest text-amber-300 transition hover:bg-amber-400/20">
+                className="rounded-md border border-white/15 bg-white/[0.04] px-2.5 py-1.5 font-mono text-[10px] font-bold tracking-widest text-zinc-200 transition hover:bg-white/[0.09]">
                 CUE
               </button>
-              <button onClick={prevTrack} title="Previous (←)" className="rounded-full p-2 text-slate-200 transition hover:bg-white/10">
+              <button onClick={prevTrack} title="Previous hook (←)" className="rounded-full p-2 text-zinc-200 transition hover:bg-white/[0.08]">
                 <SkipBack className="h-6 w-6 fill-current" />
               </button>
               <button onClick={togglePlay} title={playing ? "Pause (Space)" : "Play (Space)"}
-                className="glow-anim flex h-14 w-14 items-center justify-center rounded-full bg-gradient-to-br from-cyan-400 to-violet-500 text-white transition hover:scale-105">
-                {playing ? <Pause className="h-6 w-6 fill-white" /> : <Play className="ml-0.5 h-6 w-6 fill-white" />}
+                className="flex h-12 w-12 items-center justify-center rounded-full bg-white text-black transition hover:bg-zinc-200">
+                {playing ? <Pause className="h-5 w-5 fill-black" /> : <Play className="ml-0.5 h-5 w-5 fill-black" />}
               </button>
-              <button onClick={() => nextTrack(false)} title="Next hook (→)" className="rounded-full p-2 text-slate-200 transition hover:bg-white/10">
+              <button onClick={() => nextTrack(false)} title="Next hook (→)" className="rounded-full p-2 text-zinc-200 transition hover:bg-white/[0.08]">
                 <SkipForward className="h-6 w-6 fill-current" />
               </button>
-              <button onClick={() => { setCurrentTime(0); dj.seekTo(0); }} title="Replay hook" className="rounded-full p-2 text-slate-500 transition hover:text-white">
+              <button onClick={() => { setCurrentTime(0); dj.seekTo(0); }} title="Replay hook" className="rounded-full p-2 text-zinc-500 transition hover:text-zinc-200">
                 <RotateCcw className="h-[18px] w-[18px]" />
               </button>
               <button onClick={() => setRepeat((v) => !v)} title="Repeat queue"
-                className={`rounded-full p-2 transition ${repeat ? "text-cyan-300" : "text-slate-500 hover:text-white"}`}>
+                className={`rounded-full p-2 transition ${repeat ? "text-zinc-100" : "text-zinc-500 hover:text-zinc-200"}`}>
                 <Repeat className="h-[18px] w-[18px]" />
               </button>
             </div>
 
-            {/* mixer controls */}
             <div className="mt-5 grid gap-4 border-t border-white/[0.07] pt-4 sm:grid-cols-3">
               <div>
-                <div className="flex items-center justify-between text-[11px] font-semibold text-slate-300">
-                  <span className="flex items-center gap-1"><Volume2 className="h-3.5 w-3.5 text-cyan-300" /> Master Volume</span><span>{volume}%</span>
+                <div className="flex items-center justify-between text-[11px] font-medium text-zinc-400">
+                  <span className="flex items-center gap-1"><Volume2 className="h-3.5 w-3.5 text-zinc-500" /> Volume</span><span className="tabular-nums">{volume}%</span>
                 </div>
-                <input type="range" min={0} max={100} value={volume} aria-label="Volume"
+                <input type="range" min={0} max={100} value={volume} style={fill(volume)} aria-label="Volume"
                   onChange={(e) => { const v = +e.target.value; setVolume(v); dj.setVolume(v / 100); }}
                   className="mv-range mv-range-sm mt-2 w-full" />
-                <button onClick={() => { const v = volume === 0 ? 80 : 0; setVolume(v); dj.setVolume(v / 100); }} className="mt-1 text-[10px] font-bold text-slate-400 hover:text-white">
+                <button onClick={() => { const v = volume === 0 ? 80 : 0; setVolume(v); dj.setVolume(v / 100); }} className="mt-1 text-[10px] font-medium text-zinc-500 transition hover:text-zinc-200">
                   {volume === 0 ? <span className="flex items-center gap-1"><Volume2 className="h-3 w-3" /> Unmute</span> : <span className="flex items-center gap-1"><VolumeX className="h-3 w-3" /> Mute</span>}
                 </button>
               </div>
 
               <div>
-                <div className="flex items-center justify-between text-[11px] font-semibold text-slate-300">
-                  <span>Hook Length</span><span>{clipSecs}s</span>
+                <div className="flex items-center justify-between text-[11px] font-medium text-zinc-400">
+                  <span>Hook length</span><span className="tabular-nums">{clipSecs}s</span>
                 </div>
-                <input type="range" min={10} max={30} step={5} value={clipSecs} aria-label="Hook clip length in seconds"
+                <input type="range" min={10} max={30} step={5} value={clipSecs} style={fill(((clipSecs - 10) / 20) * 100)} aria-label="Hook length in seconds"
                   onChange={(e) => setClipSecs(+e.target.value)}
                   className="mv-range mv-range-sm mt-2 w-full" />
-                <p className="mt-1 text-[10px] text-slate-500">Main part only — DJ switches hooks</p>
+                <p className="mt-1 text-[10px] text-zinc-600">Main part only — DJ switches hooks</p>
               </div>
 
               <div className="flex flex-col items-stretch gap-2">
                 <button onClick={() => setCrossfade((v) => !v)}
-                  className={`flex items-center justify-between rounded-xl border px-3 py-2 text-[11px] font-bold transition ${crossfade ? "border-cyan-400/50 bg-cyan-400/10 text-cyan-100" : "border-white/10 bg-white/[0.04] text-slate-400"}`}>
-                  Auto-Crossfade DJ
-                  <span className={`relative h-5 w-9 rounded-full ${crossfade ? "bg-gradient-to-r from-cyan-400 to-violet-500" : "bg-white/15"}`}>
-                    <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all ${crossfade ? "left-[18px]" : "left-0.5"}`} />
+                  className={`flex items-center justify-between rounded-lg border px-3 py-2 text-[11px] font-semibold transition ${crossfade ? "border-white/25 bg-white/[0.07] text-zinc-50" : "border-white/[0.09] bg-white/[0.02] text-zinc-500"}`}>
+                  Beat-match DJ
+                  <span className={`relative h-5 w-9 rounded-full ${crossfade ? "bg-white" : "bg-white/15"}`}>
+                    <span className={`absolute top-0.5 h-4 w-4 rounded-full transition-all ${crossfade ? "left-[18px] bg-zinc-900" : "left-0.5 bg-zinc-300"}`} />
                   </span>
                 </button>
                 <button onClick={reshuffleQueue}
-                  className="flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-400/90 to-violet-500/90 px-3 py-2 text-[11px] font-black tracking-widest text-white transition hover:brightness-110">
-                  <Shuffle className="h-3.5 w-3.5" /> RESHUFFLE QUEUE
+                  className="flex items-center justify-center gap-1.5 rounded-lg border border-white/12 bg-white/[0.04] px-3 py-2 text-[11px] font-semibold tracking-wide text-zinc-100 transition hover:bg-white/[0.09]">
+                  <Shuffle className="h-3.5 w-3.5" /> Reshuffle queue
                 </button>
               </div>
             </div>
-            <p className="mt-3 text-center font-mono text-[10px] tracking-wide text-slate-500">
-              {crossfade ? `AUTO DJ ON · ${FADE_SECS}s BLENDS · ${clipSecs}s HOOKS` : "AUTO DJ OFF · HARD CUTS"}
+
+            {/* Sound shaping */}
+            <div className="mt-4 border-t border-white/[0.07] pt-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-zinc-300">
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-zinc-500" /> SOUND
+                </span>
+                <span className="rounded bg-white/[0.06] px-2 py-0.5 text-[10px] font-medium text-zinc-400">{eqPreset}</span>
+                <div className="ml-auto flex flex-wrap gap-1.5">
+                  {Object.keys(EQ_PRESETS).map((name) => (
+                    <button key={name} onClick={() => pushEQ(EQ_PRESETS[name], name)}
+                      className={`rounded-full border px-2.5 py-1 text-[10px] font-semibold transition ${eqPreset === name ? "border-white bg-white text-black" : "border-white/12 bg-white/[0.03] text-zinc-400 hover:text-zinc-100"}`}>
+                      {name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="mt-3 grid grid-cols-3 gap-4">
+                {([
+                  ["Bass", "bass"],
+                  ["Mid", "mid"],
+                  ["Treble", "treble"],
+                ] as [string, keyof EqValues][]).map(([label, key]) => (
+                  <div key={key}>
+                    <div className="flex items-center justify-between text-[10px] font-medium text-zinc-500">
+                      <span>{label}</span>
+                      <span className="tabular-nums text-zinc-400">{eq[key] > 0 ? `+${eq[key]}` : eq[key]} dB</span>
+                    </div>
+                    <input type="range" min={-6} max={6} step={1} value={eq[key]}
+                      style={fill(((eq[key] + 6) / 12) * 100)}
+                      aria-label={`${label} EQ`}
+                      onChange={(e) => pushEQ({ ...eq, [key]: +e.target.value })}
+                      className="mv-range mv-range-sm mt-1.5 w-full" />
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <p className="mt-3 text-center font-mono text-[10px] tracking-wide text-zinc-600">
+              {crossfade ? `BEAT-MATCH ON · TEMPO SYNC + BASS SWAP · ${clipSecs}s HOOKS` : "BEAT-MATCH OFF · HARD CUTS"}
               {" "}· TRACK {currentIndex + 1}/{queue.length} · {currentSong.bpm} BPM
             </p>
           </div>
@@ -687,22 +738,22 @@ export default function Home() {
       </main>
 
       {launched && (
-        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-white/10 bg-[#0d1019]/95 px-4 py-2.5 backdrop-blur-xl lg:hidden">
+        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-white/[0.08] bg-[#101214]/95 px-4 py-2.5 backdrop-blur lg:hidden">
           <div className="flex items-center gap-3">
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={artworkFor(currentSong, 100)} alt="" className="h-10 w-10 shrink-0 rounded-lg object-cover" />
+            <img src={artworkFor(currentSong, 100)} alt="" className="h-10 w-10 shrink-0 rounded-md object-cover" />
             <div className="min-w-0 flex-1">
-              <p className="truncate text-xs font-bold">{currentSong.title}</p>
-              <p className="text-[10px] tabular-nums text-slate-400">{formatTime(currentTime)} / {formatTime(effClip)} hook · next in {formatTime(nextIn)}</p>
+              <p className="truncate text-xs font-semibold">{currentSong.title}</p>
+              <p className="text-[10px] tabular-nums text-zinc-500">{formatTime(currentTime)} / {formatTime(effClip)} hook · next in {formatTime(nextIn)}</p>
             </div>
-            <button onClick={prevTrack} className="p-1.5 text-slate-300"><SkipBack className="h-5 w-5 fill-current" /></button>
-            <button onClick={togglePlay} className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-cyan-400 to-violet-500">
-              {playing ? <Pause className="h-4 w-4 fill-white" /> : <Play className="ml-0.5 h-4 w-4 fill-white" />}
+            <button onClick={prevTrack} className="p-1.5 text-zinc-300"><SkipBack className="h-5 w-5 fill-current" /></button>
+            <button onClick={togglePlay} className="flex h-10 w-10 items-center justify-center rounded-full bg-white text-black">
+              {playing ? <Pause className="h-4 w-4 fill-black" /> : <Play className="ml-0.5 h-4 w-4 fill-black" />}
             </button>
-            <button onClick={() => nextTrack(false)} className="p-1.5 text-slate-300"><SkipForward className="h-5 w-5 fill-current" /></button>
+            <button onClick={() => nextTrack(false)} className="p-1.5 text-zinc-300"><SkipForward className="h-5 w-5 fill-current" /></button>
           </div>
           <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-white/10">
-            <div className="h-full bg-gradient-to-r from-cyan-400 to-violet-500 transition-[width] duration-300" style={{ width: `${progress * 100}%` }} />
+            <div className="h-full bg-zinc-200 transition-[width] duration-300" style={{ width: `${progress * 100}%` }} />
           </div>
         </div>
       )}
