@@ -10,6 +10,10 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
+      <head>
+        <link rel="preconnect" href="https://is1-ssl.mzstatic.com" />
+        <link rel="preconnect" href="https://audio-ssl.itunes.apple.com" />
+      </head>
       <body className="bg-[#0B0D14] antialiased">{children}</body>
     </html>
   );

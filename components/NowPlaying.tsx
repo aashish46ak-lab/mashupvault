@@ -135,7 +135,7 @@ export default function NowPlaying({ song, playing, liked, onToggleLike }: Props
     }));
   }, [song.seed]);
 
-  const cover = artworkFor(song, 600);
+  const cover = artworkFor(song, 300);
   const beatDur = Math.min(0.95, Math.max(0.34, 60 / (song.bpm || 118)));
 
   return (

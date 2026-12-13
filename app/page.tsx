@@ -9,8 +9,8 @@ import {
   Sun, User, Volume2, VolumeX, Wind, Zap, PartyPopper, ListMusic, Library, SlidersHorizontal,
 } from "lucide-react";
 import {
-  ALL_SONGS, CATALOG_SIZE, LANGUAGES, MOODS, OCCASION_PRESETS, artworkFor, energyLabel,
-  filterSongs, fisherYates, formatTime,
+  ALL_SONGS, LANGUAGES, MOODS, OCCASION_PRESETS, artworkFor, energyLabel,
+  filterSongs, fisherYates, formatTime, loadCatalog,
   type FilterOpts, type Language, type MoodId, type Song,
 } from "@/lib/songs";
 import { dj } from "@/lib/playerEngine";
@@ -33,6 +33,14 @@ const DEFAULT_OPTS: FilterOpts = {
   energy: 82, viralOnly: false,
 };
 const QUEUE_CAP = 300;
+
+/** Shown before the catalog finishes loading (first paint). */
+const PLACEHOLDER_SONG: Song = {
+  id: "loading", youtubeId: "", title: "Loading songs…", artists: "", channel: "",
+  language: "English", mood: "party", moods: ["party"], bpm: 120, energy: 50,
+  duration: 180, previewSec: 30, previewUrl: "", artwork: "", appleUrl: "",
+  viralScore: 0, views: "", seed: 7, hue: 210,
+};
 /** Blend length = 8 counts (2 bars), clamped to a musical 2–4.5s window. */
 const blendSecsFor = (bpm: number) => Math.min(4.5, Math.max(2, (8 * 60) / (bpm || 118)));
 
@@ -66,8 +74,9 @@ export default function Home() {
   const [eqPreset, setEqPreset] = useState("Balanced");
   const [eq, setEq] = useState<EqValues>(EQ_PRESETS.Balanced);
 
-  const [queue, setQueue] = useState<Song[]>(() =>
-    [...filterSongs(DEFAULT_OPTS)].sort((a, b) => b.viralScore - a.viralScore).slice(0, QUEUE_CAP));
+  const [catalogReady, setCatalogReady] = useState(false);
+  const [catalogCount, setCatalogCount] = useState(0);
+  const [queue, setQueue] = useState<Song[]>([]);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [launched, setLaunched] = useState(false);
@@ -86,7 +95,7 @@ export default function Home() {
   const prevBarRef = useRef(-1);
   const lastSongIdRef = useRef<string | null>(null);
 
-  const currentSong: Song = queue[currentIndex] ?? ALL_SONGS[0];
+  const currentSong: Song = queue[currentIndex] ?? ALL_SONGS[0] ?? PLACEHOLDER_SONG;
   // Effective hook: capped by the slider AND by this song's own hook length
   // (each track has its own 19–30s main-part length in the catalog).
   const effClip = Math.min(liveDuration && liveDuration > 0 ? liveDuration : currentSong.previewSec || 30, clipSecs, currentSong.previewSec || 30);
@@ -94,8 +103,27 @@ export default function Home() {
   const nextIn = Math.max(0, effClip - currentTime);
   const filteredCount = useMemo(
     () => filterSongs({ languages, moods, energy, viralOnly }).length,
-    [languages, moods, energy, viralOnly],
+    // catalogCount changes once the library has loaded
+    [languages, moods, energy, viralOnly, catalogCount],
   );
+
+  // Load the 2,597-song catalog after first paint (keeps the initial
+  // bundle — and therefore time-to-interactive — small).
+  useEffect(() => {
+    let cancelled = false;
+    loadCatalog()
+      .then((songs) => {
+        if (cancelled) return;
+        setCatalogCount(songs.length);
+        setQueue([...filterSongs(DEFAULT_OPTS, songs)].sort((a, b) => b.viralScore - a.viralScore).slice(0, QUEUE_CAP));
+        setCatalogReady(true);
+      })
+      .catch(() => {
+        if (!cancelled) flash("Could not load the song library. Check your connection and reload the page.");
+      });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const flash = useCallback((msg: string) => {
     setNotice(msg);
@@ -154,6 +182,7 @@ export default function Home() {
   }, [crossfade, ensureEngine, syncDeck, currentSong.bpm]);
 
   const launchMix = useCallback((overrides?: Partial<FilterOpts>) => {
+    if (!catalogReady) return;
     const opts: FilterOpts = {
       languages: overrides?.languages ?? languages,
       moods: overrides?.moods ?? moods,
@@ -174,7 +203,7 @@ export default function Home() {
     if (typeof window !== "undefined" && window.innerWidth < 1024) {
       document.getElementById("player")?.scrollIntoView({ behavior: "smooth", block: "start" });
     }
-  }, [languages, moods, energy, viralOnly, volume, shuffleOn, beatFill, filteredCount, flash, ensureEngine, syncDeck]);
+  }, [languages, moods, energy, viralOnly, volume, shuffleOn, beatFill, catalogReady, filteredCount, flash, ensureEngine, syncDeck]);
 
   const togglePlay = useCallback(() => {
     if (!launched) { launchMix(); return; }
@@ -380,6 +409,11 @@ export default function Home() {
 
         {/* ═══ LEFT · MIX BUILDER ════════════════════════════════════════ */}
         <section className="space-y-4">
+          {!catalogReady && (
+            <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] px-4 py-3 text-xs font-medium text-zinc-400">
+              Loading the song library…
+            </div>
+          )}
           <div>
             <p className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.18em] text-zinc-500">
               <Zap className="h-3.5 w-3.5 text-zinc-400" /> Occasion DJ sets
@@ -523,7 +557,7 @@ export default function Home() {
                   <button onClick={() => setViralOnly((v) => !v)} className="mt-5 flex w-full items-center justify-between rounded-xl border border-white/[0.09] bg-white/[0.02] px-4 py-3 text-left transition hover:border-white/20">
                     <span>
                       <span className="flex items-center gap-1.5 text-xs font-semibold text-zinc-100"><Flame className="h-3.5 w-3.5 text-zinc-400" /> Viral hits only</span>
-                      <span className="mt-0.5 block text-[10px] text-zinc-500">{viralOnly ? "Only the biggest trending songs" : `All ${CATALOG_SIZE.toLocaleString()} real songs unlocked`}</span>
+                      <span className="mt-0.5 block text-[10px] text-zinc-500">{viralOnly ? "Only the biggest trending songs" : `All ${catalogCount.toLocaleString()} real songs unlocked`}</span>
                     </span>
                     <span className={`relative h-6 w-11 shrink-0 rounded-full transition ${viralOnly ? "bg-white" : "bg-white/15"}`}>
                       <span className={`absolute top-0.5 h-5 w-5 rounded-full transition-all ${viralOnly ? "left-[22px] bg-zinc-900" : "left-0.5 bg-zinc-300"}`} />
@@ -540,10 +574,10 @@ export default function Home() {
                     <button onClick={() => setStep(2)} className="flex items-center gap-1 rounded-xl border border-white/12 bg-white/[0.04] px-4 py-3 text-xs font-semibold text-zinc-200 transition hover:bg-white/[0.09]">
                       <ChevronLeft className="h-4 w-4" /> Back
                     </button>
-                    <button onClick={() => launchMix()}
-                      className="flex flex-1 flex-col items-center rounded-xl bg-white py-3 text-black transition hover:bg-zinc-200">
+                    <button onClick={() => launchMix()} disabled={!catalogReady}
+                      className="flex flex-1 flex-col items-center rounded-xl bg-white py-3 text-black transition hover:bg-zinc-200 disabled:cursor-wait disabled:opacity-60">
                       <span className="flex items-center gap-2 text-sm font-bold tracking-wide"><Shuffle className="h-4 w-4" /> Shuffle & launch mix</span>
-                      <span className="mt-0.5 text-[10px] font-medium text-zinc-600">30s main-hook clips · beat-matched blends · no ads</span>
+                      <span className="mt-0.5 text-[10px] font-medium text-zinc-600">{catalogReady ? "30s main-hook clips · beat-matched blends · no ads" : "Loading song library…"}</span>
                     </button>
                   </div>
                 </motion.div>
@@ -553,7 +587,7 @@ export default function Home() {
 
           <div className="grid grid-cols-3 gap-2.5 text-center">
             {[
-              [`${CATALOG_SIZE.toLocaleString()} songs`, "8 languages"],
+              [`${catalogCount.toLocaleString()} songs`, "8 languages"],
               ["30s hooks", "Main part only"],
               ["0 ads", "No video breaks"],
             ].map(([big, small]) => (
@@ -574,7 +608,7 @@ export default function Home() {
         <section id="player" className="scroll-mt-24 space-y-4">
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-[10px] font-semibold tracking-widest text-zinc-200">
-              <Radio className="h-3.5 w-3.5 text-zinc-400" /> LIVE · {CATALOG_SIZE.toLocaleString()} REAL SONGS
+              <Radio className="h-3.5 w-3.5 text-zinc-400" /> {catalogReady ? `LIVE · ${catalogCount.toLocaleString()} REAL SONGS` : "LOADING SONGS…"}
             </span>
             <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-[10px] font-medium text-zinc-400">
               {filteredCount} match your selection

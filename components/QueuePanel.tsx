@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { Flame, GripVertical, Heart, Play, Search, Shuffle, X } from "lucide-react";
 import { artworkFor, formatTime, type Song } from "@/lib/songs";
@@ -19,7 +19,11 @@ interface Props {
 
 export default function QueuePanel({ queue, currentIndex, playing, liked, onPlayIndex, onReorder, onToggleLike, onReshuffle, onClose }: Props) {
   const [query, setQuery] = useState("");
+  const [showAll, setShowAll] = useState(false);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
+  // Render only the first page of rows up front: far fewer images/DOM nodes
+  // on load, "show all" expands on demand.
+  useEffect(() => { setShowAll(false); }, [query, queue]);
   const listRef = useRef<HTMLDivElement>(null);
 
   const visible = useMemo(() => {
@@ -76,7 +80,7 @@ export default function QueuePanel({ queue, currentIndex, playing, liked, onPlay
         {visible.length === 0 && (
           <p className="px-3 py-8 text-center text-xs text-slate-500">No tracks match “{query}”. Try another search.</p>
         )}
-        {visible.map(({ song, index }) => {
+        {visible.slice(0, showAll ? visible.length : 40).map(({ song, index }) => {
           const isCurrent = index === currentIndex;
           const isLiked = liked.has(song.id);
           return (
@@ -140,6 +144,14 @@ export default function QueuePanel({ queue, currentIndex, playing, liked, onPlay
             </div>
           );
         })}
+        {visible.length > 40 && (
+          <button
+            onClick={() => setShowAll((v) => !v)}
+            className="mx-2 mb-2 mt-1 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-2 text-[11px] font-semibold text-zinc-200 transition hover:bg-white/[0.09]"
+          >
+            {showAll ? "Show less" : `Show all ${visible.length.toLocaleString()} tracks`}
+          </button>
+        )}
       </div>
     </motion.section>
   );

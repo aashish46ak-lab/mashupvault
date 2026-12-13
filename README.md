@@ -7,7 +7,7 @@ DJ-crossfaded by a two-deck engine. No video player, no YouTube preview
 box, no ad breaks. Full-song links (YouTube / TikTok sound / Apple Music)
 sit under Now Playing for every track.
 
-**Live site:** https://aashish46ak-lab.github.io/mashupvault/
+**Live site:** https://aashish46ak-lab.github.io/
 
 ## Run locally
 ```bash

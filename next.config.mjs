@@ -4,5 +4,6 @@ const nextConfig = {
   output: "export",
   ...(basePath ? { basePath } : {}),
   images: { unoptimized: true },
+  experimental: { optimizePackageImports: ["lucide-react"] },
 };
 export default nextConfig;
