@@ -19,9 +19,13 @@ function DjCharacter({ song, playing }: { song: Song; playing: boolean }) {
   const beat = Math.min(0.95, Math.max(0.34, 60 / (song.bpm || 118)));
   const energetic = ENERGETIC.includes(song.mood);
   const slow = SLOW.includes(song.mood);
+  const isRap = song.mood === "rap";
+  const isWorkout = song.mood === "workout";
+  // Act by mood: jump for party/DJ, heavy head-nod for rap, sway for
+  // romantic/chill, slow droop for sad — all timed to the song's BPM.
   const bodyDur = energetic ? beat : slow ? beat * 4 : beat * 2;
-  const armDur = bodyDur;
-  const headDur = bodyDur;
+  const armDur = isWorkout ? beat * 0.5 : bodyDur;
+  const headDur = isRap ? beat : bodyDur;
   const state = playing ? "running" : "paused";
   const bodyAnim = energetic ? "dj-jump" : "dj-sway";
 
@@ -54,6 +58,12 @@ function DjCharacter({ song, playing }: { song: Song; playing: boolean }) {
         >
           <rect x={15} y={78} width={13} height={44} rx={6.5} fill="#34343e" />
           <circle cx={21} cy={126} r={6.5} fill="#eec39b" />
+          {song.language === "Korean" && (
+            <g transform="translate(21 126) rotate(-24)">
+              <rect x={-3.5} y={-26} width={7} height={27} rx={3.5} fill="#e4e4e7" />
+              <circle cx={0} cy={-27} r={5} fill="#f4f4f5" opacity={0.9} />
+            </g>
+          )}
         </g>
         <g
           className="dj-anim-armr"
@@ -61,6 +71,14 @@ function DjCharacter({ song, playing }: { song: Song; playing: boolean }) {
         >
           <rect x={92} y={78} width={13} height={44} rx={6.5} fill="#34343e" />
           <circle cx={99} cy={126} r={6.5} fill="#eec39b" />
+          {isRap && (
+            <g transform="translate(99 126) rotate(38)">
+              <rect x={-3} y={0} width={6} height={17} rx={3} fill="#27272a" />
+              <circle cx={0} cy={-5} r={7} fill="#52525b" />
+              <circle cx={-2} cy={-7} r={1.2} fill="#a1a1aa" />
+              <circle cx={2.5} cy={-4} r={1.2} fill="#a1a1aa" />
+            </g>
+          )}
         </g>
         {/* hoodie body */}
         <rect x={36} y={76} width={48} height={66} rx={14} fill="#34343e" />
@@ -69,6 +87,13 @@ function DjCharacter({ song, playing }: { song: Song; playing: boolean }) {
         <text x={60} y={104} textAnchor="middle" fontSize={11} fontWeight={800} fill="#d4d4d8" fontFamily="Inter, sans-serif">DJ</text>
         <path d="M48 78 Q60 90 72 78" stroke="#d4d4d8" strokeWidth={2} fill="none" />
         <circle cx={60} cy={87} r={2.5} fill="#d4d4d8" />
+        {song.mood === "wedding" && (
+          <g>
+            {[[44,84],[50,90],[57,93],[64,93],[71,90],[77,84]].map(([cx, cy], i) => (
+              <circle key={i} cx={cx} cy={cy} r={2.6} fill={i % 2 ? "#e4e4e7" : "#fda4af"} />
+            ))}
+          </g>
+        )}
         {/* head */}
         <g
           className="dj-anim-head"
@@ -77,6 +102,14 @@ function DjCharacter({ song, playing }: { song: Song; playing: boolean }) {
           <rect x={54} y={62} width={12} height={14} rx={3} fill="#e8b98a" />
           <circle cx={60} cy={46} r={25} fill="#f0c297" />
           <path d="M35 44 Q36 15 60 15 Q84 15 85 44 Q77 29 60 29 Q43 29 35 44 Z" fill="#17171c" />
+          {song.language === "Nepali" && (
+            <g>
+              <polygon points="43,25 77,25 71,9 49,9" fill="#7f1d2d" />
+              <circle cx={52} cy={17} r={1.4} fill="#e7e5e4" />
+              <circle cx={60} cy={14.5} r={1.4} fill="#e7e5e4" />
+              <circle cx={68} cy={17} r={1.4} fill="#e7e5e4" />
+            </g>
+          )}
           <path d="M33 48 Q60 7 87 48" stroke="#71717a" strokeWidth={6} fill="none" strokeLinecap="round" />
           <rect x={28} y={41} width={11} height={23} rx={5} fill="#26262c" />
           <rect x={81} y={41} width={11} height={23} rx={5} fill="#26262c" />
@@ -156,7 +189,7 @@ export default function NowPlaying({ song, playing, liked, onToggleLike }: Props
           <p className="truncate text-[15px] font-semibold leading-snug text-zinc-50">{song.title}</p>
           <p className="mt-0.5 truncate text-[13px] text-zinc-400">{song.artists}</p>
           <p className="mt-0.5 text-[11px] text-zinc-500">
-            Full {formatTime(song.duration)} · playing 30s hook
+            Full {formatTime(song.duration)} · playing {song.previewSec}s hook
           </p>
         </div>
         <div className="shrink-0 text-right">
@@ -187,7 +220,7 @@ export default function NowPlaying({ song, playing, liked, onToggleLike }: Props
       <div className="mt-3 flex flex-wrap items-center gap-1.5">
         <span className="inline-flex items-center gap-1.5 rounded-md bg-white/[0.06] px-2 py-1 text-[10px] font-semibold text-zinc-200">
           <span className={`h-1.5 w-1.5 rounded-full ${playing ? "bg-emerald-400" : "bg-zinc-500"}`} />
-          HOOK PREVIEW · NO ADS
+          {song.previewSec}s HOOK · NO ADS
         </span>
         {song.views && (
           <span className="inline-flex items-center gap-1 rounded-md bg-white/[0.06] px-2 py-1 text-[10px] font-semibold text-zinc-300">

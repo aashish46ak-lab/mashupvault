@@ -16,10 +16,12 @@ npm run dev        # http://localhost:3000
 ```
 
 ## How it works
-- **Catalog (`lib/songs.ts`)** — 1,386 real songs with real titles,
+- **Catalog (`lib/songs.ts`)** — 2,597 real songs with real titles,
   artists, album artwork and official preview streams:
-  English 393 · Hindi 248 · Korean 159 · Spanish 159 · Punjabi 157 ·
-  Nepali 114 · Tamil 82 · Bhojpuri 74. Headliners include Kesariya,
+  English 903 · Hindi 479 · Korean 302 · Punjabi 269 · Nepali 249 ·
+  Spanish 239 · Tamil 82 · Bhojpuri 74 — plus a dedicated Rap/Hip-Hop
+  category (948 rap-tagged tracks, 782 rap-primary: Eminem, Drake,
+  Kendrick, Nicki, Badshah, Divine, Seedhe Maut, Bohemia, Agust D…). Headliners include Kesariya,
   Tum Hi Ho, Kutu Ma Kutu, Phool Ko Thunga, Tauba Tauba, Pasoori, APT.,
   Blinding Lights, Uptown Funk, Arabic Kuthu, Lollipop Lagelu…
   **Add a song:** append one row with its iTunes `previewUrl` (find the
@@ -27,13 +29,15 @@ npm run dev        # http://localhost:3000
 - **Wizard** — Languages multi-select (Hindi / Nepali / English + 5 more)
   → Mood/Occasion multi-select (DJ-Club, Late Night, Romantic, Party,
   Chill, Sad, Workout, **Wedding/Shaadi, Birthday, Road Trip, Festival,
-  Study**) → Energy slider + Viral-Only toggle → *Shuffle & Launch Mix*.
+  Study, Rap/Hip-Hop**) → Energy slider + Viral-Only toggle → *Shuffle & Launch Mix*.
   One-tap occasion presets (Wedding, Birthday, Festival, Gym Beast,
   Late Night Drive, Club Night, Heartbreak…) launch a full DJ set instantly.
 - **DJ engine (`lib/playerEngine.ts`)** — two Web-Audio decks with
   per-deck 3-band EQ, a master compressor, and **beat-matched blends**
   (tempo sync, beat-phase alignment, bass swap; blends start on bar
-  lines). **Hook Length** slider sets the clip to 10–30 s; **CUE**
+  lines). **Max hook** slider caps the clip at 10–30 s while each song
+  carries its own 19–30 s hook length; a live drum fill bridges
+  hard tempo jumps; **CUE**
   restarts the hook; the booth shows Deck A/B lights, a "next hook in"
   countdown, BPM/energy readouts and an animated DJ character that
   dances in time with each song's beat.

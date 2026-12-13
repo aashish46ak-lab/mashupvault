@@ -5,7 +5,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import {
   BookOpen, Cake, Car, Check, ChevronLeft, ChevronRight, CloudRain,
   Compass, Disc3, Dumbbell, Flame, GraduationCap, Headphones, Heart, HeartHandshake, Lock,
-  Moon, Music2, Pause, Play, Radio, Repeat, RotateCcw, Shuffle, SkipBack, SkipForward, Sparkles,
+  Mic, Moon, Music2, Pause, Play, Radio, Repeat, RotateCcw, Shuffle, SkipBack, SkipForward, Sparkles,
   Sun, User, Volume2, VolumeX, Wind, Zap, PartyPopper, ListMusic, Library, SlidersHorizontal,
 } from "lucide-react";
 import {
@@ -21,11 +21,11 @@ import Waveform from "@/components/Waveform";
 const MOOD_ICONS: Record<MoodId, typeof Heart> = {
   dj: Headphones, alone: User, romantic: Heart, party: PartyPopper, chill: Wind,
   sad: CloudRain, workout: Dumbbell, wedding: HeartHandshake, birthday: Cake,
-  travel: Car, festival: Sun, study: GraduationCap,
+  travel: Car, festival: Sun, study: GraduationCap, rap: Mic,
 };
 const PRESET_ICONS: Record<string, typeof Heart> = {
   shaadi: HeartHandshake, birthday: Cake, roadtrip: Car, festival: Sun, gym: Dumbbell,
-  latenight: Moon, romantic: Heart, study: BookOpen, club: Headphones, heartbreak: CloudRain,
+  latenight: Moon, romantic: Heart, study: BookOpen, club: Headphones, heartbreak: CloudRain, rapcypher: Mic,
 };
 
 const DEFAULT_OPTS: FilterOpts = {
@@ -60,6 +60,7 @@ export default function Home() {
   const [clipSecs, setClipSecs] = useState(30);
   const [volume, setVolume] = useState(80);
   const [crossfade, setCrossfade] = useState(true);
+  const [beatFill, setBeatFill] = useState(true);
   const [repeat, setRepeat] = useState(false);
   const [shuffleOn, setShuffleOn] = useState(true);
   const [eqPreset, setEqPreset] = useState("Balanced");
@@ -86,7 +87,9 @@ export default function Home() {
   const lastSongIdRef = useRef<string | null>(null);
 
   const currentSong: Song = queue[currentIndex] ?? ALL_SONGS[0];
-  const effClip = Math.min(liveDuration && liveDuration > 0 ? liveDuration : currentSong.previewSec || 30, clipSecs);
+  // Effective hook: capped by the slider AND by this song's own hook length
+  // (each track has its own 19–30s main-part length in the catalog).
+  const effClip = Math.min(liveDuration && liveDuration > 0 ? liveDuration : currentSong.previewSec || 30, clipSecs, currentSong.previewSec || 30);
   const progress = Math.min(1, currentTime / Math.max(1, effClip));
   const nextIn = Math.max(0, effClip - currentTime);
   const filteredCount = useMemo(
@@ -163,6 +166,7 @@ export default function Home() {
     if (!next.length) { flash("No songs match — widen your filters and try again."); return; }
     ensureEngine();
     dj.setVolume(volume / 100);
+    dj.setBeatFill(beatFill);
     setQueue(next); setCurrentIndex(0); setCurrentTime(0); setLiveDuration(null);
     setLaunched(true); setPlaying(true);
     dj.play(next[0]); syncDeck();
@@ -170,7 +174,7 @@ export default function Home() {
     if (typeof window !== "undefined" && window.innerWidth < 1024) {
       document.getElementById("player")?.scrollIntoView({ behavior: "smooth", block: "start" });
     }
-  }, [languages, moods, energy, viralOnly, volume, shuffleOn, filteredCount, flash, ensureEngine, syncDeck]);
+  }, [languages, moods, energy, viralOnly, volume, shuffleOn, beatFill, filteredCount, flash, ensureEngine, syncDeck]);
 
   const togglePlay = useCallback(() => {
     if (!launched) { launchMix(); return; }
@@ -669,12 +673,12 @@ export default function Home() {
 
               <div>
                 <div className="flex items-center justify-between text-[11px] font-medium text-zinc-400">
-                  <span>Hook length</span><span className="tabular-nums">{clipSecs}s</span>
+                  <span>Max hook</span><span className="tabular-nums">{clipSecs}s</span>
                 </div>
                 <input type="range" min={10} max={30} step={5} value={clipSecs} style={fill(((clipSecs - 10) / 20) * 100)} aria-label="Hook length in seconds"
                   onChange={(e) => setClipSecs(+e.target.value)}
                   className="mv-range mv-range-sm mt-2 w-full" />
-                <p className="mt-1 text-[10px] text-zinc-600">Main part only — DJ switches hooks</p>
+                <p className="mt-1 text-[10px] text-zinc-600">Per-song hooks run 19–30s, up to this cap</p>
               </div>
 
               <div className="flex flex-col items-stretch gap-2">
@@ -683,6 +687,13 @@ export default function Home() {
                   Beat-match DJ
                   <span className={`relative h-5 w-9 rounded-full ${crossfade ? "bg-white" : "bg-white/15"}`}>
                     <span className={`absolute top-0.5 h-4 w-4 rounded-full transition-all ${crossfade ? "left-[18px] bg-zinc-900" : "left-0.5 bg-zinc-300"}`} />
+                  </span>
+                </button>
+                <button onClick={() => { const v = !beatFill; setBeatFill(v); dj.setBeatFill(v); }}
+                  className={`flex items-center justify-between rounded-lg border px-3 py-2 text-[11px] font-semibold transition ${beatFill ? "border-white/25 bg-white/[0.07] text-zinc-50" : "border-white/[0.09] bg-white/[0.02] text-zinc-500"}`}>
+                  Transition beat fill
+                  <span className={`relative h-5 w-9 rounded-full ${beatFill ? "bg-white" : "bg-white/15"}`}>
+                    <span className={`absolute top-0.5 h-4 w-4 rounded-full transition-all ${beatFill ? "left-[18px] bg-zinc-900" : "left-0.5 bg-zinc-300"}`} />
                   </span>
                 </button>
                 <button onClick={reshuffleQueue}
@@ -730,7 +741,7 @@ export default function Home() {
             </div>
 
             <p className="mt-3 text-center font-mono text-[10px] tracking-wide text-zinc-600">
-              {crossfade ? `BEAT-MATCH ON · TEMPO SYNC + BASS SWAP · ${clipSecs}s HOOKS` : "BEAT-MATCH OFF · HARD CUTS"}
+              {crossfade ? `BEAT-MATCH ON · TEMPO SYNC + BASS SWAP${beatFill ? " + DRUM FILL" : ""} · HOOKS 19–30s/Song` : "BEAT-MATCH OFF · HARD CUTS"}
               {" "}· TRACK {currentIndex + 1}/{queue.length} · {currentSong.bpm} BPM
             </p>
           </div>

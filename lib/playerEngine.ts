@@ -34,6 +34,10 @@ export class PreviewDJ {
   private fadeTimer: number | null = null;
   private playTimer: number | null = null;
   private rateTimer: number | null = null;
+  private drumTimer: number | null = null;
+  private drumGain: GainNode | null = null;
+  private noiseBuf: AudioBuffer | null = null;
+  private beatFill = true;
   private cb: DJCallbacks = {};
   current: Song | null = null;
   crossfading = false;
@@ -53,6 +57,13 @@ export class PreviewDJ {
       comp.threshold.value = -16; comp.knee.value = 18; comp.ratio.value = 5;
       comp.attack.value = 0.004; comp.release.value = 0.18;
       master.connect(comp); comp.connect(this.ctx.destination);
+      // transition drum bus + shared noise buffer (hats / claps)
+      this.drumGain = this.ctx.createGain(); this.drumGain.gain.value = 0;
+      this.drumGain.connect(master);
+      const len = this.ctx.sampleRate;
+      this.noiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const nd = this.noiseBuf.getChannelData(0);
+      for (let i = 0; i < len; i++) nd[i] = Math.random() * 2 - 1;
     } catch { this.ctx = null; }
 
     for (let i = 0; i < 2; i++) {
@@ -168,6 +179,10 @@ export class PreviewDJ {
     }, delay * 1000);
 
     const durMs = Math.max(300, seconds * 1000);
+    // Hard tempo jump? Bridge it with a live drum loop at the outgoing BPM.
+    if (this.beatFill && Math.abs(rate - 1) > 0.04) {
+      this.startDrums(outBpm, durMs + delay * 1000, delay * 1000);
+    }
     this.fadeTimer = window.setInterval(() => {
       const t = clamp((performance.now() - startAt) / durMs, 0, 1);
       this.setDeckGain(from, this.volume * (1 - t));
@@ -176,6 +191,7 @@ export class PreviewDJ {
       if (outDeck.low) outDeck.low.gain.value = this.eq.bass - 14 * t;
       if (inDeck.low) inDeck.low.gain.value = this.eq.bass - 14 * (1 - t);
       if (t >= 1) {
+        this.stopDrums();
         this.cancelBlend(true);
         outDeck.el.pause();
         outDeck.el.playbackRate = 1;
@@ -187,6 +203,60 @@ export class PreviewDJ {
         this.easeRateBack(to);
       }
     }, 70);
+  }
+
+  /** Enable/disable the drum fill that bridges hard tempo jumps. */
+  setBeatFill(v: boolean) { this.beatFill = v; }
+
+  private kickAt(t: number, vol: number) {
+    if (!this.ctx || !this.drumGain) return;
+    const o = this.ctx.createOscillator(), g = this.ctx.createGain();
+    o.type = "sine";
+    o.frequency.setValueAtTime(140, t);
+    o.frequency.exponentialRampToValueAtTime(44, t + 0.11);
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
+    o.connect(g); g.connect(this.drumGain);
+    o.start(t); o.stop(t + 0.22);
+  }
+
+  private noiseAt(t: number, dur: number, freq: number, vol: number, type: BiquadFilterType) {
+    if (!this.ctx || !this.drumGain || !this.noiseBuf) return;
+    const src = this.ctx.createBufferSource(); src.buffer = this.noiseBuf;
+    const f = this.ctx.createBiquadFilter(); f.type = type; f.frequency.value = freq;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    src.connect(f); f.connect(g); g.connect(this.drumGain);
+    src.start(t, Math.random() * 0.4); src.stop(t + dur + 0.02);
+  }
+
+  /** Live drum loop (kick/hat/clap) at the outgoing BPM — fills the gap
+   *  when two hooks' tempos are too far apart for a clean sync blend. */
+  private startDrums(bpm: number, durMs: number, delayMs: number) {
+    if (!this.ctx || !this.drumGain) return;
+    this.stopDrums();
+    const stepDur = 60 / bpm / 2; // 8th notes
+    let nextTime = this.ctx.currentTime + delayMs / 1000;
+    const endTime = nextTime + durMs / 1000;
+    let step = 0;
+    this.drumGain.gain.setTargetAtTime(0.5, this.ctx.currentTime, 0.08);
+    this.drumTimer = window.setInterval(() => {
+      if (!this.ctx) return;
+      while (nextTime < this.ctx.currentTime + 0.15 && nextTime < endTime) {
+        if (step % 2 === 0) this.kickAt(nextTime, 0.55);
+        this.noiseAt(nextTime, step % 2 === 1 ? 0.05 : 0.03, 7800, step % 2 === 1 ? 0.14 : 0.06, "highpass");
+        if (step % 8 === 2 || step % 8 === 6) this.noiseAt(nextTime, 0.13, 1700, 0.22, "bandpass");
+        step++;
+        nextTime += stepDur;
+      }
+      if (this.ctx.currentTime > endTime) this.stopDrums();
+    }, 42);
+  }
+
+  private stopDrums() {
+    if (this.drumTimer !== null) { window.clearInterval(this.drumTimer); this.drumTimer = null; }
+    if (this.ctx && this.drumGain) this.drumGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.06);
   }
 
   /** Glide the incoming deck from the synced tempo back to its natural BPM. */
@@ -207,6 +277,7 @@ export class PreviewDJ {
   }
 
   private cancelBlend(keepRate = false) {
+    this.stopDrums();
     if (this.fadeTimer !== null) { window.clearInterval(this.fadeTimer); this.fadeTimer = null; }
     if (this.playTimer !== null) { window.clearTimeout(this.playTimer); this.playTimer = null; }
     if (!keepRate) this.cancelRate();
